@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 import time
 from urllib.parse import urljoin, urlsplit
 
@@ -17,6 +18,14 @@ HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
                   '(KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
 }
+
+
+def _listing_url(page):
+    if page < 1:
+        raise ValueError('Page number must be at least 1')
+    if page == 1:
+        return LISTING_URL
+    return f'{LISTING_URL}?page={page}'
 
 
 def _get_with_retry(url, request_get=None, max_attempts=MAX_REQUEST_ATTEMPTS):
@@ -50,7 +59,29 @@ def validate_sheriff_url(url):
     return url
 
 
-def _parse_published_date(soup):
+def _parse_date_token(value):
+    trimmed = value.strip().replace('Z', '+00:00')
+    try:
+        return datetime.fromisoformat(trimmed).date()
+    except ValueError:
+        pass
+    for fmt in ('%B %d, %Y', '%b %d, %Y', '%m/%d/%Y', '%m/%d/%y'):
+        try:
+            return datetime.strptime(trimmed, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_object_id_date(article_url):
+    identifier = urlsplit(article_url).path.rstrip('/').split('/')[-1]
+    if re.fullmatch(r'[0-9a-fA-F]{24}', identifier):
+        # The first 4 bytes of a MongoDB ObjectId encode the creation timestamp.
+        return datetime.utcfromtimestamp(int(identifier[:8], 16)).date()
+    return None
+
+
+def _parse_published_date(soup, article_url, headline=''):
     candidates = []
     for selector in (
         ('meta', {'property': 'article:published_time'}),
@@ -74,17 +105,25 @@ def _parse_published_date(soup):
             text = node.get_text(' ', strip=True)
             if text:
                 candidates.append(text)
+    if headline:
+        candidates.append(headline)
+
     for value in candidates:
-        trimmed = value.replace('Z', '+00:00')
-        try:
-            return datetime.fromisoformat(trimmed).date()
-        except ValueError:
-            pass
-        for fmt in ('%B %d, %Y', '%b %d, %Y', '%m/%d/%Y'):
-            try:
-                return datetime.strptime(value, fmt).date()
-            except ValueError:
-                continue
+        direct = _parse_date_token(value)
+        if direct is not None:
+            return direct
+        for token in re.findall(r'\b\d{1,2}/\d{1,2}/(?:\d{2}|\d{4})\b', value):
+            parsed = _parse_date_token(token)
+            if parsed is not None:
+                return parsed
+        for token in re.findall(r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s*(?:\d{2}|\d{4})', value, re.I):
+            parsed = _parse_date_token(token.replace('Sept', 'Sep'))
+            if parsed is not None:
+                return parsed
+
+    fallback = _parse_object_id_date(article_url)
+    if fallback is not None:
+        return fallback
     raise ValueError('Article publication date missing or unsupported')
 
 
@@ -106,9 +145,7 @@ def _extract_content(soup):
 
 
 def get_article_urls(page=1):
-    if page != 1:
-        return []
-    response = _get_with_retry(LISTING_URL)
+    response = _get_with_retry(_listing_url(page))
     soup = BeautifulSoup(response.content, 'html.parser')
     urls = []
     for link in soup.select('a[href]'):
@@ -156,7 +193,7 @@ def fetch_article(article_url):
         headline=headline,
         section='Police/Fire',
         author=author,
-        date_published=_parse_published_date(soup),
+        date_published=_parse_published_date(soup, article_url, headline=headline),
         url=article_url,
         content=_extract_content(soup),
         html_content=soup.prettify(),

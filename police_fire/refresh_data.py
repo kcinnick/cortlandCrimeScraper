@@ -4,12 +4,14 @@ from datetime import date, datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, inspect, or_
+from sqlalchemy.exc import SQLAlchemyError
 
 from database import get_database_session
 from models.article import Article
@@ -83,6 +85,41 @@ def audit(session):
     }
 
 
+def _get_columns_with_fallback(inspector, table_name, schema):
+    try:
+        return inspector.get_columns(table_name, schema=schema)
+    except SQLAlchemyError:
+        if schema is None:
+            raise
+        return inspector.get_columns(table_name, schema=None)
+
+
+def check_schema_compatibility(engine):
+    """Fail fast when model columns are missing from the current database schema."""
+    inspector = inspect(engine)
+    for model in (Article, Incident, Charges):
+        table = model.__table__
+        columns = _get_columns_with_fallback(inspector, table.name, table.schema)
+        existing = {column['name'] for column in columns}
+        required = {column.name for column in table.columns}
+        missing = sorted(required - existing)
+        if missing:
+            table_path = f'{table.schema}.{table.name}' if table.schema else table.name
+            raise RuntimeError(
+                f'Schema mismatch for {table_path}; missing columns: {", ".join(missing)}. '
+                'Run migrations (for example: alembic upgrade head) before refresh.'
+            )
+
+
+def validate_backup_dump(dump_path):
+    executable = shutil.which('pg_restore')
+    if not executable:
+        raise RuntimeError('pg_restore is required to validate production backups')
+    result = subprocess.run([executable, '--list', str(dump_path)], capture_output=True)
+    if result.returncode != 0 or not result.stdout:
+        raise RuntimeError('Database backup validation failed; writes aborted')
+
+
 def backup_database(engine):
     executable = shutil.which('pg_dump')
     if not executable:
@@ -98,6 +135,7 @@ def backup_database(engine):
     result = subprocess.run(command, env=env, capture_output=True)
     if result.returncode or not target.exists() or target.stat().st_size == 0:
         raise RuntimeError('Database backup failed; writes aborted')
+    validate_backup_dump(target)
     return str(target)
 
 
@@ -137,7 +175,33 @@ def validate_incidents(payload, article, session=None):
     return records
 
 
-def parse_article(session, article, query_fn=get_response_for_query):
+def _normalized_text(value):
+    return re.sub(r'[^a-z0-9]+', '', (value or '').lower())
+
+
+def can_auto_verify_incidents(article, incidents):
+    if not incidents:
+        return False
+    publication = publication_date(article.date_published)
+    body = _normalized_text(article.content)
+    for incident in incidents:
+        name = _normalized_text(incident.accused_name)
+        if len(name) < 4 or name not in body:
+            return False
+        if incident.incident_reported_date != publication:
+            return False
+    return True
+
+
+def auto_verify_article(session, article):
+    column = source_column(article.url)
+    incidents = session.query(Incident).filter(column == article.url).all()
+    article.incidents_verified = can_auto_verify_incidents(article, incidents)
+    session.add(article)
+    return article.incidents_verified
+
+
+def parse_article(session, article, query_fn=get_response_for_query, auto_verify=False):
     column = source_column(article.url)
     if article.incidents_scraped:
         return 0
@@ -162,7 +226,7 @@ def parse_article(session, article, query_fn=get_response_for_query):
         records = validate_incidents(json.loads(query_fn(prompt)), article, session=session)
         session.add_all(records)
         article.incidents_scraped = True
-        article.incidents_verified = False
+        article.incidents_verified = can_auto_verify_incidents(article, records) if auto_verify else False
         session.add(article)
         session.commit()
     except Exception:
@@ -201,6 +265,24 @@ def positive_int(value):
     return result
 
 
+def iso_date(value):
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('Expected YYYY-MM-DD') from exc
+
+
+def within_publication_window(published, since=None, until=None):
+    if published is None:
+        return False
+    publication = publication_date(published)
+    if since is not None and publication < since:
+        return False
+    if until is not None and publication > until:
+        return False
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--environment', choices=['development', 'test', 'production'], default='development')
@@ -208,6 +290,10 @@ def main(argv=None):
     parser.add_argument('--import-file', type=Path, help='Publisher-authorized Standard JSON export (no website requests)')
     parser.add_argument('--max-pages', type=positive_int, default=1)
     parser.add_argument('--max-articles', type=positive_int, default=5)
+    parser.add_argument('--since-publication', type=iso_date,
+                        help='Only process articles on/after YYYY-MM-DD publication date')
+    parser.add_argument('--until-publication', type=iso_date,
+                        help='Only process articles on/before YYYY-MM-DD publication date')
     parser.add_argument('--audit-only', action='store_true')
     parser.add_argument('--env-file', type=Path, help='Load a local ignored credentials file')
     parser.add_argument('--parse-only', action='store_true', help='Parse stored articles without website requests')
@@ -215,6 +301,8 @@ def main(argv=None):
                         help='Infer missing dates in the latest max-articles stored articles; preview unless --apply')
     parser.add_argument('--apply', action='store_true', help='Write fetched articles to the selected database')
     parser.add_argument('--parse', action='store_true', help='Parse up to max-articles unparsed articles (requires --apply)')
+    parser.add_argument('--auto-verify', action='store_true',
+                        help='Mark parsed/source-linked articles verified when strict text/source checks pass (requires --apply)')
     args = parser.parse_args(argv)
     if args.env_file:
         if not args.env_file.is_file():
@@ -223,6 +311,8 @@ def main(argv=None):
         load_dotenv(args.env_file, override=True)
     if args.parse_only:
         args.parse = True
+    if args.since_publication and args.until_publication and args.since_publication > args.until_publication:
+        parser.error('--since-publication cannot be later than --until-publication')
     if args.backfill_dates and (args.parse or args.import_file):
         parser.error('--backfill-dates cannot be combined with parsing or importing')
     if args.import_file and (args.source != 'standard' or args.parse_only):
@@ -233,10 +323,13 @@ def main(argv=None):
     discover_urls, fetch_source_article = source_fetchers(args.source)
     if args.parse and not args.apply:
         parser.error('--parse requires --apply; preview never calls paid APIs')
+    if args.auto_verify and not args.apply:
+        parser.error('--auto-verify requires --apply')
     if args.parse and not os.getenv('OPENAI_API_KEY'):
         parser.error('Set OPENAI_API_KEY locally before parsing')
     session, engine = get_database_session(args.environment, create_tables=False)
     try:
+        check_schema_compatibility(engine)
         print(json.dumps({'before': audit(session)}, indent=2))
         if args.audit_only:
             return
@@ -248,6 +341,10 @@ def main(argv=None):
             ).limit(args.max_articles).all()
             updated = 0
             for article in articles:
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
                 changes = backfill_incident_dates(session, article, apply=args.apply)
                 print(json.dumps({'article_id': article.id,
                                   'action': 'update' if args.apply else 'preview', 'dates': changes}))
@@ -259,6 +356,10 @@ def main(argv=None):
         if imported is not None:
             for article in imported:
                 if session.query(Article).filter_by(url=article.url).first():
+                    continue
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
                     continue
                 print(json.dumps({'url': article.url, 'date_published': str(article.date_published),
                                   'action': 'insert' if args.apply else 'preview'}))
@@ -281,6 +382,10 @@ def main(argv=None):
                     continue
                 seen.add(url)
                 article = fetch_source_article(url)
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
                 print(json.dumps({'url': url, 'date_published': str(article.date_published),
                                   'action': 'insert' if args.apply else 'preview'}))
                 if args.apply:
@@ -302,7 +407,25 @@ def main(argv=None):
                 Article.incidents_scraped.is_not(True),
             ).order_by(Article.date_published.desc(), Article.id.desc()).limit(args.max_articles).all()
             for article in articles:
-                print(json.dumps({'article_id': article.id, 'new_incidents': parse_article(session, article)}))
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
+                print(json.dumps({'article_id': article.id,
+                                  'new_incidents': parse_article(session, article, auto_verify=args.auto_verify)}))
+        if args.auto_verify and not args.parse:
+            articles = session.query(Article).filter(
+                source_filter(args.source),
+                Article.incidents_scraped.is_(True),
+            ).order_by(Article.date_published.desc(), Article.id.desc()).limit(args.max_articles).all()
+            for article in articles:
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
+                verified = auto_verify_article(session, article)
+                print(json.dumps({'article_id': article.id, 'auto_verified': verified}))
+            session.commit()
         print(json.dumps({'after': audit(session), 'fetched': fetched}, indent=2))
     finally:
         session.close()

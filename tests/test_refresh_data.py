@@ -1,5 +1,6 @@
 from datetime import date
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -9,7 +10,15 @@ from models.incident import Incident
 from models.incident_location import IncidentLocation
 from police_fire.test_database import setup_database
 from police_fire.cortland_voice import scrape_articles
-from police_fire.refresh_data import backfill_incident_dates, parse_article, validate_incidents, main, source_fetchers
+from police_fire.refresh_data import (
+    auto_verify_article,
+    backfill_incident_dates,
+    can_auto_verify_incidents,
+    main,
+    parse_article,
+    source_fetchers,
+    validate_incidents,
+)
 
 
 def article():
@@ -47,6 +56,25 @@ def test_parse_idempotent(setup_database):
     assert source.incidents_verified is False
 
 
+def test_parse_auto_verify_sets_verified_for_strict_match(setup_database):
+    source = Article(url='https://cortlandvoice.com/2026/11/25/example/',
+                     date_published=date(2026, 11, 25), content='Example Person was charged in this report.')
+    setup_database.add(source)
+    setup_database.commit()
+    query = Mock(return_value=json.dumps(payload()))
+    assert parse_article(setup_database, source, query, auto_verify=True) == 1
+    assert source.incidents_verified is True
+
+
+def test_can_auto_verify_rejects_missing_name_mention():
+    source = article()
+    incident = Incident(
+        accused_name='Example Person',
+        incident_reported_date=date(2026, 11, 25),
+    )
+    assert can_auto_verify_incidents(source, [incident]) is False
+
+
 def test_parse_invalid_atomic(setup_database):
     source = article()
     setup_database.add(source)
@@ -78,6 +106,30 @@ def test_parse_sheriff_attribution(setup_database):
     assert result.incident_location_id is not None
     assert result.cortlandStandardSource is None
     assert result.cortlandVoiceSource is None
+
+
+def test_auto_verify_article_updates_existing_parsed_article(setup_database):
+    source = Article(url='https://cortlandvoice.com/2026/11/25/example/',
+                     date_published=date(2026, 11, 25),
+                     incidents_scraped=True,
+                     incidents_verified=False,
+                     content='Example Person was identified by police.')
+    record = Incident(
+        accused_name='Example Person',
+        charges='Example allegation',
+        details='Reported incident',
+        legal_actions='N/A',
+        accused_age='N/A',
+        accused_location='N/A',
+        incident_location='N/A',
+        incident_reported_date=date(2026, 11, 25),
+        cortlandVoiceSource=source.url,
+    )
+    setup_database.add_all([source, record])
+    setup_database.commit()
+    assert auto_verify_article(setup_database, source) is True
+    setup_database.commit()
+    assert source.incidents_verified is True
 
 
 def test_source_fetchers_routes_sheriff_source():
@@ -185,6 +237,46 @@ def test_parser_requires_apply():
         main(['--parse'])
 
 
+def test_auto_verify_requires_apply():
+    with pytest.raises(SystemExit):
+        main(['--auto-verify'])
+
+
+def test_publication_window_rejects_invalid_bounds():
+    with pytest.raises(SystemExit):
+        main(['--since-publication', '2026-01-02', '--until-publication', '2026-01-01'])
+
+
+def test_validate_backup_dump_requires_pg_restore(monkeypatch):
+    from police_fire import refresh_data
+    monkeypatch.setattr(refresh_data.shutil, 'which', lambda name: None)
+    with pytest.raises(RuntimeError, match='pg_restore'):
+        refresh_data.validate_backup_dump(Path('downloads/backups/example.dump'))
+
+
+def test_validate_backup_dump_rejects_failed_list(monkeypatch):
+    from police_fire import refresh_data
+    monkeypatch.setattr(refresh_data.shutil, 'which', lambda name: 'pg_restore')
+    monkeypatch.setattr(refresh_data.subprocess, 'run', lambda *args, **kwargs: Mock(returncode=1, stdout=b''))
+    with pytest.raises(RuntimeError, match='validation failed'):
+        refresh_data.validate_backup_dump(Path('downloads/backups/example.dump'))
+
+
+def test_check_schema_compatibility_raises_on_missing_columns(monkeypatch):
+    from police_fire import refresh_data
+
+    class FakeInspector:
+        def get_columns(self, table_name, schema=None):
+            if table_name == 'incident':
+                return [{'name': 'id'}]
+            table = {'article': Article, 'charges': refresh_data.Charges}[table_name]
+            return [{'name': column.name} for column in table.__table__.columns]
+
+    monkeypatch.setattr(refresh_data, 'inspect', lambda engine: FakeInspector())
+    with pytest.raises(RuntimeError, match='Schema mismatch'):
+        refresh_data.check_schema_compatibility(object())
+
+
 def test_audit_only_no_fetch(setup_database, monkeypatch):
     from police_fire import refresh_data
     monkeypatch.setattr(refresh_data, 'get_database_session', lambda *args, **kwargs: (setup_database, setup_database.bind))
@@ -238,6 +330,32 @@ def test_sheriff_preview_uses_sheriff_discovery(setup_database, monkeypatch):
     main(['--source', 'sheriff', '--max-articles', '1'])
     discovery.assert_called_once_with(1)
     fetch.assert_called_once_with(sheriff_article().url)
+
+
+def test_publication_window_skips_newer_articles(setup_database, monkeypatch):
+    from police_fire import refresh_data
+
+    newer = Article(url='https://cortlandvoice.com/newer/', date_published=date(2026, 11, 25), content='newer')
+    older = Article(url='https://cortlandvoice.com/older/', date_published=date(2025, 12, 30), content='older')
+    urls = [newer.url, older.url]
+    fetched_by_url = {newer.url: newer, older.url: older}
+
+    monkeypatch.setattr(refresh_data, 'get_database_session', lambda *args, **kwargs: (setup_database, setup_database.bind))
+    monkeypatch.setattr(refresh_data, 'get_article_urls', lambda page: urls if page == 1 else [])
+    fetch = Mock(side_effect=lambda url: fetched_by_url[url])
+    monkeypatch.setattr(refresh_data, 'fetch_article', fetch)
+    monkeypatch.setattr(refresh_data.time, 'sleep', lambda seconds: None)
+
+    main([
+        '--source', 'voice',
+        '--max-pages', '1',
+        '--max-articles', '1',
+        '--until-publication', '2025-12-31',
+    ])
+
+    assert fetch.call_count == 2
+    assert fetch.call_args_list[0].args[0] == newer.url
+    assert fetch.call_args_list[1].args[0] == older.url
 
 
 def test_production_backup_failure_stops_ingestion(setup_database, monkeypatch):
