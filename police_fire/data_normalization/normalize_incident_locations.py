@@ -1,60 +1,71 @@
-from sqlalchemy import func
 from tqdm import tqdm
 
-from database import get_database_session, Incident
+from database import get_database_session
+from models.incident import Incident
 
 
-def remove_trailing_periods(string):
-    if string is None:
+UNKNOWN_LOCATION_PATTERNS = (
+    'the text',
+    "i'm sorry",
+    ' ai ',
+)
+
+KNOWN_LOCALITY_SUFFIXES = (
+    'Homer',
+    'Cortland',
+    'Cortlandville',
+    'Lansing',
+    'Dryden',
+    'Ithaca',
+    'Cortland County',
+)
+
+
+def remove_trailing_periods(value):
+    if value is None:
         return None
-    if string.endswith('.'):
-        return string[:-1]
-    return string
+    return value.rstrip('.')
 
 
-def finish_or_replace_locations(incident):
-    if 'The text' in incident.incident_location:
-        incident.incident_location = incident.incident_location = 'N/A'
-    elif ' AI ' in incident.incident_location:
-        incident.incident_location = incident.incident_location = 'N/A'
-    elif 'The incident took place at ' in incident.incident_location:
-        incident.incident_location = incident.incident_location.replace('The incident took place at ', '')
-    elif "I'm sorry" in incident.incident_location:
-        incident.incident_location = incident.incident_location = 'N/A'
-    if incident.incident_location.endswith('Homer'):
-        incident.incident_location = incident.incident_location.replace('Homer', 'Homer, New York')
-    elif incident.incident_location.endswith('Cortland'):
-        incident.incident_location = incident.incident_location.replace('Cortland', 'Cortland, New York')
-    elif incident.incident_location.endswith('Cortlandville'):
-        incident.incident_location = incident.incident_location.replace('Cortlandville', 'Cortlandville, New York')
-    elif incident.incident_location.endswith('Lansing'):
-        incident.incident_location = incident.incident_location.replace('Lansing', 'Lansing, New York')
-    elif incident.incident_location.endswith('Dryden'):
-        incident.incident_location = incident.incident_location.replace('Dryden', 'Dryden, New York')
-    elif incident.incident_location.endswith('Ithaca'):
-        incident.incident_location = incident.incident_location.replace('Ithaca', 'Ithaca, New York')
-    elif incident.incident_location.endswith('Cortland County'):
-        incident.incident_location = incident.incident_location.replace('Cortland County', 'Cortland County, New York')
-    else:
-        print(incident.incident_location)
+def normalize_incident_location(value):
+    if value is None:
+        return None
+    cleaned = ' '.join(value.split()).strip()
+    cleaned = remove_trailing_periods(cleaned)
+    if not cleaned:
+        return None
 
+    lowered = cleaned.lower()
+    if any(token in lowered for token in UNKNOWN_LOCATION_PATTERNS):
+        return 'N/A'
+    if cleaned.startswith('The incident took place at '):
+        cleaned = cleaned.replace('The incident took place at ', '', 1).strip()
+
+    if ',' not in cleaned and cleaned in KNOWN_LOCALITY_SUFFIXES:
+        cleaned = f'{cleaned}, New York'
+    return cleaned
+
+
+def normalize_record(incident):
+    incident.accused_location = remove_trailing_periods(incident.accused_location)
+    incident.incident_location = normalize_incident_location(incident.incident_location)
     return incident
 
 
 def main(environment='prod'):
-    dbSession, engine = get_database_session(environment=environment)
+    dbSession, _engine = get_database_session(environment=environment)
     all_incident_records = []
     all_incident_records.extend(dbSession.query(Incident).all())
+    updated = 0
     for incident in tqdm(all_incident_records):
-        incident.accused_location = remove_trailing_periods(incident.accused_location)
-        incident.incident_location = remove_trailing_periods(incident.incident_location)
-        if not incident.incident_location:
-            continue
-        incident = finish_or_replace_locations(incident)
+        before_accused = incident.accused_location
+        before_location = incident.incident_location
+        incident = normalize_record(incident)
+        if before_accused != incident.accused_location or before_location != incident.incident_location:
+            updated += 1
         dbSession.add(incident)
-        dbSession.commit()
-
-    return
+    dbSession.commit()
+    return updated
 
 
 if __name__ == '__main__':

@@ -52,7 +52,7 @@ scrape_articles_by_section() →
 - Environment sourced from `DATABASE_USERNAME`, `DATABASE_PASSWORD` env vars
 - All tables in `public` schema
 - Alembic for migrations (`alembic/versions/`)
-- Note: `base.py` module is imported but missing/empty - models define their own SQLAlchemy mappings
+- `base.py` defines the shared SQLAlchemy `Base` (`declarative_base`) used by models and Alembic metadata imports
 
 ---
 
@@ -208,7 +208,7 @@ This is critical for traceability and deduplication across sources.
 - `police_fire/data_normalization/tests/` - normalization tests
 
 ### Debugging Common Issues
-**Import Error on `from base import Base`**: Expected - base.py is missing but models work because they import `declarative_base` independently. Alembic `env.py` tries to import it but `Base.metadata` still resolves correctly.
+**Import Error on `from base import Base`**: If this occurs, verify that `base.py` is importable from the project root and that the environment uses the repository root as the working directory.
 
 **Duplicate Incidents**: Check `incident.cortlandStandardSource` vs `cortlandVoiceSource` - same incident from different sources should share incident_id if already in database.
 
@@ -223,5 +223,4 @@ This is critical for traceability and deduplication across sources.
 - **Progress Feedback**: Use `tqdm` for loops that interact with database
 - **Commits**: After DB writes, explicitly call `database_session.commit()`
 - **File Paths**: Use environment setup not hardcoded paths
-- **Logging**: Currently uses print() statements; consider adding structured logging
-
+- **Logging**: Mixed state (`print()` in legacy paths, logging helpers in newer code); continue migrating high-volume paths to structured logging

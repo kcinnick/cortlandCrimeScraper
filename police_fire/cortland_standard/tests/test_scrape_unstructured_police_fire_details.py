@@ -70,4 +70,8 @@ def test_add_unstructured_incident_with_multiple_people(setup_database):
     incidents = DBsession.query(Incident).all()
 
     assert len(incidents) == 2
-    # TODO: add assertions for the details of the incidents
+    assert all(incident.cortlandStandardSource == article_url for incident in incidents)
+    assert all(incident.cortlandVoiceSource is None for incident in incidents)
+    assert all((incident.charges or '').strip() for incident in incidents)
+    assert all((incident.details or '').strip() for incident in incidents)
+    assert len({incident.accused_name for incident in incidents if (incident.accused_name or '').strip()}) == 2

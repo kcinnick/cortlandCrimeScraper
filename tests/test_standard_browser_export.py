@@ -246,6 +246,12 @@ def test_export_failure_closes_browser_and_keeps_checkpoint(tmp_path, monkeypatc
         browser_export.main(['--authorized', '--since', '2024-05-30', '--until', '2026-11-27',
                              '--profile', str(profile), '--output', str(output)])
     assert [row['url'] for row in json.loads(output.read_text())['articles']] == [first]
+    manifest = json.loads(output.with_suffix('.manifest.json').read_text())
+    assert manifest['pending'] == 2
+    assert manifest['run_state']['phase'] == 'failed'
+    assert manifest['run_state']['last_url'] == second
+    assert manifest['run_state']['error_type'] == 'RuntimeError'
+    assert '429' in manifest['run_state']['error_message']
     context.close.assert_called_once()
 
 

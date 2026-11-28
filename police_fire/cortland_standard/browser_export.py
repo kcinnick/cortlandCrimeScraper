@@ -170,6 +170,19 @@ def navigate(page, url):
     page.wait_for_timeout(5000)
 
 
+def build_manifest(args, urls, exhausted, pending, run_state):
+    return {
+        'since': args.since.isoformat() if args.since else None,
+        'until': args.until.isoformat(),
+        'search_term': args.search_term,
+        'urls': urls,
+        'archive_section': args.archive_section if not args.search_term else None,
+        'archive_exhausted': exhausted,
+        'pending': pending,
+        'run_state': run_state,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--authorized', action='store_true', help='Confirm publisher permission to automate access')
@@ -218,12 +231,23 @@ def main(argv=None):
     skipped.update(record['url'] for record in records)
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(str(args.profile.resolve()), channel=args.channel, headless=False)
+        urls = []
+        exhausted = None
+        pending = None
+        run_state = {
+            'phase': 'starting',
+            'last_url': None,
+            'error_type': None,
+            'error_message': None,
+            'updated_at': datetime.utcnow().replace(microsecond=0).isoformat() + 'Z',
+        }
         try:
             page = context.pages[0] if context.pages else context.new_page()
             if args.login:
                 navigate(page, 'https://www.cortlandstandard.com/users/login/')
                 input('Sign in normally in the browser, then press Enter here to save the local profile: ')
                 return
+            run_state.update(phase='discovering_urls', updated_at=datetime.utcnow().replace(microsecond=0).isoformat() + 'Z')
             if archive:
                 if args.search_term or args.archive_section != 'news/police-fire':
                     urls, exhausted = collect_archive_urls(page, args.since, args.until, args.max_pages,
@@ -236,10 +260,9 @@ def main(argv=None):
             if not urls and not archive:
                 raise ValueError('No current section article URLs found')
             pending = [url for url in urls if url not in skipped]
-            manifest = {'since': args.since.isoformat() if args.since else None, 'until': args.until.isoformat(),
-                        'search_term': args.search_term, 'urls': urls,
-                        'archive_section': args.archive_section if not args.search_term else None,
-                        'archive_exhausted': exhausted, 'pending': len(pending)}
+            run_state.update(phase='exporting_articles', pending_count=len(pending),
+                             updated_at=datetime.utcnow().replace(microsecond=0).isoformat() + 'Z')
+            manifest = build_manifest(args, urls, exhausted, len(pending), run_state)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             write_json_checkpoint(args.output.with_suffix('.manifest.json'), manifest)
             print(json.dumps({'discovered': len(urls), 'pending': len(pending),
@@ -247,6 +270,8 @@ def main(argv=None):
             if not pending and not args.output.exists():
                 write_json_checkpoint(args.output, {'articles': records})
             for url in pending[:args.max_articles]:
+                run_state.update(last_url=url, phase='exporting_articles',
+                                 updated_at=datetime.utcnow().replace(microsecond=0).isoformat() + 'Z')
                 page.wait_for_timeout(5000)
                 navigate(page, url)
                 validate_standard_url(page.url)
@@ -262,7 +287,22 @@ def main(argv=None):
                 args.output.parent.mkdir(parents=True, exist_ok=True)
                 write_json_checkpoint(args.output, {'articles': records})
                 print(json.dumps({'exported': len(records), 'url': record['url'], 'date_published': record['date_published']}), flush=True)
+            run_state.update(phase='complete', pending_count=max(0, len(pending) - min(len(pending), args.max_articles)),
+                             updated_at=datetime.utcnow().replace(microsecond=0).isoformat() + 'Z')
+        except Exception as exc:
+            run_state.update(phase='failed', error_type=exc.__class__.__name__, error_message=str(exc),
+                             updated_at=datetime.utcnow().replace(microsecond=0).isoformat() + 'Z')
+            raise
         finally:
+            manifest = build_manifest(
+                args,
+                urls,
+                exhausted,
+                len(pending) if isinstance(pending, list) else pending,
+                run_state,
+            )
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            write_json_checkpoint(args.output.with_suffix('.manifest.json'), manifest)
             context.close()
     print('Saved authorized export:', args.output)
 

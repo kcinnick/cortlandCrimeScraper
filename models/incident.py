@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Date
+from sqlalchemy import Column, Integer, String, Date, ForeignKey
 
 from base import Base
 
@@ -21,9 +21,11 @@ class Incident(Base):
     incident_location = Column(String, nullable=True)
     incident_location_lat = Column(String, nullable=True)
     incident_location_lng = Column(String, nullable=True)
+    incident_location_id = Column(Integer, ForeignKey('public.incident_location.id'), nullable=True)
 
     cortlandStandardSource = Column(String)
     cortlandVoiceSource = Column(String)
+    cortlandCountySheriffSource = Column(String)
 
     def __str__(self):
         return f'{self.incident_reported_date} - {self.accused_name} - {self.accused_age} - {self.accused_location} - {self.charges} - {self.details} - {self.legal_actions} - {self.incident_date}'

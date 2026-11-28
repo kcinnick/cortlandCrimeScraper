@@ -6,13 +6,19 @@ import pytest
 
 from models.article import Article
 from models.incident import Incident
+from models.incident_location import IncidentLocation
 from police_fire.test_database import setup_database
 from police_fire.cortland_voice import scrape_articles
-from police_fire.refresh_data import backfill_incident_dates, parse_article, validate_incidents, main
+from police_fire.refresh_data import backfill_incident_dates, parse_article, validate_incidents, main, source_fetchers
 
 
 def article():
     return Article(url='https://cortlandvoice.com/2026/11/25/example/',
+                   date_published=date(2026, 11, 25), content='Fixture text')
+
+
+def sheriff_article():
+    return Article(url='https://www.cortlandcountysheriffny.gov/newspressreleases/2026/11/25/example/',
                    date_published=date(2026, 11, 25), content='Fixture text')
 
 
@@ -35,6 +41,8 @@ def test_parse_idempotent(setup_database):
     assert query.call_count == 1
     record = session.query(Incident).one()
     assert record.cortlandVoiceSource == source.url
+    assert record.incident_location_id is not None
+    assert session.query(IncidentLocation).count() == 1
     assert record.incident_date is None
     assert source.incidents_verified is False
 
@@ -57,6 +65,25 @@ def test_existing_partial_article_requires_review(setup_database):
     setup_database.commit()
     with pytest.raises(ValueError, match='manual review'):
         parse_article(setup_database, source, Mock())
+
+
+def test_parse_sheriff_attribution(setup_database):
+    source = sheriff_article()
+    setup_database.add(source)
+    setup_database.commit()
+    query = Mock(return_value=json.dumps(payload()))
+    assert parse_article(setup_database, source, query) == 1
+    result = setup_database.query(Incident).one()
+    assert result.cortlandCountySheriffSource == source.url
+    assert result.incident_location_id is not None
+    assert result.cortlandStandardSource is None
+    assert result.cortlandVoiceSource is None
+
+
+def test_source_fetchers_routes_sheriff_source():
+    discover, fetch = source_fetchers('sheriff')
+    assert discover.__module__ == 'police_fire.cortland_county_sheriff.scrape_articles'
+    assert fetch.__module__ == 'police_fire.cortland_county_sheriff.scrape_articles'
 
 
 def test_future_date_rejected():
@@ -198,6 +225,19 @@ def test_preview_bounded_no_writes(setup_database, monkeypatch):
     assert fetch.call_count == 1
     add.assert_not_called()
     commit.assert_not_called()
+
+
+def test_sheriff_preview_uses_sheriff_discovery(setup_database, monkeypatch):
+    from police_fire import refresh_data
+    monkeypatch.setattr(refresh_data, 'get_database_session', lambda *args, **kwargs: (setup_database, setup_database.bind))
+    discovery = Mock(return_value=[sheriff_article().url])
+    fetch = Mock(return_value=sheriff_article())
+    monkeypatch.setattr(refresh_data, 'get_sheriff_article_urls', discovery)
+    monkeypatch.setattr(refresh_data, 'fetch_sheriff_article', fetch)
+    monkeypatch.setattr(refresh_data.time, 'sleep', lambda seconds: None)
+    main(['--source', 'sheriff', '--max-articles', '1'])
+    discovery.assert_called_once_with(1)
+    fetch.assert_called_once_with(sheriff_article().url)
 
 
 def test_production_backup_failure_stops_ingestion(setup_database, monkeypatch):

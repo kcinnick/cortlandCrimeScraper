@@ -5,6 +5,7 @@ from sqlalchemy.orm import scoped_session, sessionmaker
 from base import Base
 from models.article import Article
 from models.incident import Incident
+from models.incident_location import IncidentLocation
 from models.charges import Charges
 from models.incidents_with_errors import IncidentsWithErrors
 

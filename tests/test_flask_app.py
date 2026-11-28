@@ -33,13 +33,15 @@ def test_null_dates_supported():
 
 
 @pytest.mark.parametrize('path', ['/delete-incident/1', '/update-verification/1',
-                                 '/add-incident', '/rescrape/cortland-voice/1'])
+                                 '/add-incident', '/rescrape/cortland-voice/1',
+                                 '/rescrape/cortland-standard/1'])
 def test_read_only_blocks_all_mutations(client, path):
     assert client.post(path).status_code == 403
 
 
 def test_get_cannot_trigger_rescraping(client):
     assert client.get('/rescrape/cortland-voice/1').status_code == 405
+    assert client.get('/rescrape/cortland-standard/1').status_code == 405
 
 
 def test_admin_token_and_csrf_required(client):
@@ -106,3 +108,21 @@ def test_missing_pdf_is_404(client):
     assert client.get('/verify-article/pdfs/2024/not-a-month/12').status_code == 404
     assert client.get('/verify-article/pdfs/2024/02/31').status_code == 404
 
+
+def test_verify_article_renders_source_specific_rescrape_action(client, setup_database):
+    voice_article = Article(url='https://cortlandvoice.com/example/', headline='Voice sample')
+    standard_article = Article(url='https://www.cortlandstandard.com/stories/example,1', headline='Standard sample')
+    setup_database.add_all([voice_article, standard_article])
+    setup_database.commit()
+    voice_id = voice_article.id
+    standard_id = standard_article.id
+
+    voice_page = client.get(f'/verify-article/{voice_id}')
+    assert voice_page.status_code == 200
+    assert f'/rescrape/cortland-voice/{voice_id}'.encode() in voice_page.data
+    assert f'/rescrape/cortland-standard/{voice_id}'.encode() not in voice_page.data
+
+    standard_page = client.get(f'/verify-article/{standard_id}')
+    assert standard_page.status_code == 200
+    assert f'/rescrape/cortland-standard/{standard_id}'.encode() in standard_page.data
+    assert f'/rescrape/cortland-voice/{standard_id}'.encode() not in standard_page.data

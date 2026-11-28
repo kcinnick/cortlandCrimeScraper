@@ -7,6 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from tqdm import tqdm
 
 from models.incident import Incident
+from models.incident_location import IncidentLocation
 from models.charges import Charges
 from models.article import Article
 from base import Base

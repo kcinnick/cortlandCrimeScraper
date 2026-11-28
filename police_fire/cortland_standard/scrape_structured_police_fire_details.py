@@ -7,6 +7,7 @@ from models.article import Article
 from models.incident import Incident
 from police_fire.maps import get_lat_lng_of_addresses
 from police_fire.cortland_standard.scrape_unstructured_police_fire_details import scrape_unstructured_incident_details
+from police_fire.data_normalization.backfill_incident_locations import get_or_create_location
 from police_fire.utilities.utilities import add_incident_with_error_if_not_already_exists, \
     clean_up_charges_details_and_legal_actions_records, check_if_details_references_a_relative_date, \
     update_incident_date_if_necessary, check_if_details_references_an_actual_date, get_incident_location_from_details
@@ -105,6 +106,15 @@ def scrape_separate_incident_details(separate_incident_tags, article, DBsession)
         incident_date = check_if_details_references_a_relative_date(details_str, article.date_published)
         incident_location = get_incident_location_from_details(details_str)
         incident_lat, incident_lng = get_lat_lng_of_addresses.get_lat_lng_of_address(incident_location)
+        incident_location_id = None
+        location, _created = get_or_create_location(
+            DBsession,
+            incident_location,
+            str(incident_lat) if incident_lat is not None else None,
+            str(incident_lng) if incident_lng is not None else None,
+        )
+        if location is not None:
+            incident_location_id = location.id
         incident = Incident(
             cortlandStandardSource=article.url,
             incident_reported_date=article.date_published,
@@ -117,6 +127,7 @@ def scrape_separate_incident_details(separate_incident_tags, article, DBsession)
             incident_location=incident_location,
             incident_location_lat=incident_lat,
             incident_location_lng=incident_lng,
+            incident_location_id=incident_location_id,
             accused_name=accused_name
         )
 

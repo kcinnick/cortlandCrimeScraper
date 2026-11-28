@@ -169,6 +169,15 @@ pagination was exhausted. Hitting an article/page bound or an access failure is
 The import runner remains bounded; raise `--max-articles` explicitly to cover the
 export, then run source-specific `--apply --parse-only` for remaining stored backlog.
 
+Use the manifest reconciliation helper to audit discovery-vs-storage gaps:
+
+```powershell
+.\.venv-review\Scripts\python.exe -m police_fire.cortland_standard.reconcile_manifest --manifest downloads/standard-full-export.manifest.json --environment production --output downloads/standard-reconciliation-report.json
+```
+
+The report includes `missing_urls` (discovered but not yet stored) and
+`stored_not_in_manifest` (stored URLs outside the selected discovery window).
+
 A backed-up full refresh was started November 27: authorized Standard archive
 coverage from May 30, 2024 through November 27, 2026, plus all 121 then-unparsed
 stored Voice articles. Private runtime progress is recorded in
@@ -187,6 +196,23 @@ starting audit. Totals at that checkpoint were 2,019 articles, 4,367 incidents a
 7,804 individual charge rows. All 121 stored Voice backlog articles were processed;
 Standard had seven parsing failures and 240 discovered URLs still missing. Those
 figures are a partial refresh, not complete historical coverage (issue #128).
+
+### Cortland County Sheriff press releases (pilot source)
+
+The Sheriff source currently uses bounded website discovery from
+`https://www.cortlandcountysheriffny.gov/newspressreleases` and routes through
+the same refresh runner safety controls. Start with audit/preview before apply:
+
+```powershell
+.\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --audit-only
+.\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --max-pages 1 --max-articles 5
+.\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --apply --max-pages 1 --max-articles 5
+.\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --apply --parse-only --max-articles 5
+```
+
+Use production writes only after backup validation, as with other sources. This
+pilot should stay bounded until selector stability is confirmed across multiple
+page variants.
 
 ### Backfill 2025 and all earlier available reporting
 

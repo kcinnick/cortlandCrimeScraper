@@ -16,6 +16,11 @@ from models.article import Article
 from models.incident import Incident
 from models.charges import Charges
 from police_fire.cortland_voice.scrape_articles import fetch_article, get_article_urls
+from police_fire.cortland_county_sheriff.scrape_articles import (
+    fetch_article as fetch_sheriff_article,
+    get_article_urls as get_sheriff_article_urls,
+)
+from police_fire.data_normalization.backfill_incident_locations import get_or_create_location
 from police_fire.utilities.utilities import get_response_for_query
 from police_fire.cortland_standard.import_articles import load_export, validate_standard_url
 from police_fire.utilities.incident_dates import infer_incident_date, publication_date
@@ -28,6 +33,9 @@ def source_column(url):
         return Incident.cortlandStandardSource
     if parts.scheme == 'https' and parts.hostname == 'cortlandvoice.com' and not parts.username and not parts.password:
         return Incident.cortlandVoiceSource
+    if (parts.scheme == 'https' and parts.hostname in {'cortlandcountysheriffny.gov', 'www.cortlandcountysheriffny.gov'}
+            and not parts.username and not parts.password):
+        return Incident.cortlandCountySheriffSource
     raise ValueError('Unrecognized article source URL')
 
 
@@ -37,7 +45,18 @@ def source_filter(source):
                    Article.url.like('https://cortlandstandard.com/%'))
     if source == 'voice':
         return Article.url.like('https://cortlandvoice.com/%')
+    if source == 'sheriff':
+        return or_(Article.url.like('https://www.cortlandcountysheriffny.gov/%'),
+                   Article.url.like('https://cortlandcountysheriffny.gov/%'))
     raise ValueError('Unrecognized source')
+
+
+def source_fetchers(source):
+    if source == 'voice':
+        return get_article_urls, fetch_article
+    if source == 'sheriff':
+        return get_sheriff_article_urls, fetch_sheriff_article
+    return get_article_urls, fetch_article
 
 
 def audit(session):
@@ -57,6 +76,10 @@ def audit(session):
         'latest_standard_publication': str(session.query(func.max(Article.date_published)).filter(
             source_filter('standard'),
         ).scalar()),
+        'sheriff_articles': session.query(Article).filter(source_filter('sheriff')).count(),
+        'sheriff_unparsed': session.query(Article).filter(
+            source_filter('sheriff'), Article.incidents_scraped.is_not(True),
+        ).count(),
     }
 
 
@@ -78,7 +101,7 @@ def backup_database(engine):
     return str(target)
 
 
-def validate_incidents(payload, article):
+def validate_incidents(payload, article, session=None):
     attribution = {source_column(article.url).key: article.url}
     if not isinstance(payload, dict) or not isinstance(payload.get('incidents'), list):
         raise ValueError('Expected a JSON object containing an incidents list')
@@ -97,9 +120,16 @@ def validate_incidents(payload, article):
             incident_date = date.fromisoformat(incident_date)
             if incident_date > publication_date(article.date_published):
                 raise ValueError('Incident date cannot be later than publication')
+        incident_location_id = None
+        if session is not None:
+            location, _created = get_or_create_location(session, row['incident_location'], None, None)
+            if location is not None:
+                incident_location_id = location.id
         records.append(Incident(
             **{key: row[key] for key in fields}, incident_date=incident_date,
-            incident_reported_date=publication_date(article.date_published), **attribution,
+            incident_reported_date=publication_date(article.date_published),
+            incident_location_id=incident_location_id,
+            **attribution,
         ))
     keys = {(r.accused_name, r.details, r.charges) for r in records}
     if len(keys) != len(records):
@@ -129,7 +159,7 @@ def parse_article(session, article, query_fn=get_response_for_query):
         f'Publication date: {article.date_published}. Article follows:\n{article.content}'
     )
     try:
-        records = validate_incidents(json.loads(query_fn(prompt)), article)
+        records = validate_incidents(json.loads(query_fn(prompt)), article, session=session)
         session.add_all(records)
         article.incidents_scraped = True
         article.incidents_verified = False
@@ -174,7 +204,7 @@ def positive_int(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--environment', choices=['development', 'test', 'production'], default='development')
-    parser.add_argument('--source', choices=['voice', 'standard'], default='voice')
+    parser.add_argument('--source', choices=['voice', 'standard', 'sheriff'], default='voice')
     parser.add_argument('--import-file', type=Path, help='Publisher-authorized Standard JSON export (no website requests)')
     parser.add_argument('--max-pages', type=positive_int, default=1)
     parser.add_argument('--max-articles', type=positive_int, default=5)
@@ -200,6 +230,7 @@ def main(argv=None):
     if args.source == 'standard' and not (args.import_file or args.parse_only or args.audit_only or args.backfill_dates):
         parser.error('Standard website access is unavailable; supply --import-file or use --parse-only')
     imported = load_export(args.import_file) if args.import_file else None
+    discover_urls, fetch_source_article = source_fetchers(args.source)
     if args.parse and not args.apply:
         parser.error('--parse requires --apply; preview never calls paid APIs')
     if args.parse and not os.getenv('OPENAI_API_KEY'):
@@ -242,14 +273,14 @@ def main(argv=None):
                 if fetched >= args.max_articles:
                     break
         for page in range(1, 1 if args.parse_only or imported is not None else args.max_pages + 1):
-            urls = get_article_urls(page)
+            urls = discover_urls(page)
             if not urls:
                 break
             for url in urls:
                 if url in seen or session.query(Article).filter_by(url=url).first():
                     continue
                 seen.add(url)
-                article = fetch_article(url)
+                article = fetch_source_article(url)
                 print(json.dumps({'url': url, 'date_published': str(article.date_published),
                                   'action': 'insert' if args.apply else 'preview'}))
                 if args.apply:

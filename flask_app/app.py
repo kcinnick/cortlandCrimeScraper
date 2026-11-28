@@ -382,16 +382,33 @@ def add_incident():
     return render_template('add_incident.html', form=form)
 
 
-@app.route('/rescrape/cortland-voice/<int:article_id>', methods=['POST'])
-def rescrape_cortland_voice_article(article_id):
+def _rescrape_article(article_id, expected_source):
     article = db_session.query(Article).filter(Article.id == article_id).first()
     if article is None:
         abort(404)
-    if not article.url.startswith('https://cortlandvoice.com/') or article.incidents_scraped:
+    if article.incidents_scraped:
         abort(409, description='Reprocessing existing incidents requires manual review.')
+    if expected_source == 'voice':
+        if not article.url.startswith('https://cortlandvoice.com/'):
+            abort(409, description='Article source does not match the requested rescrape route.')
+    elif expected_source == 'standard':
+        if not article.url.startswith(('https://www.cortlandstandard.com/', 'https://cortlandstandard.com/')):
+            abort(409, description='Article source does not match the requested rescrape route.')
+    else:
+        abort(400, description='Unknown rescrape source.')
     from police_fire.refresh_data import parse_article
     parse_article(db_session, article)
     return redirect(url_for('verify_article', article_id=article_id))
+
+
+@app.route('/rescrape/cortland-voice/<int:article_id>', methods=['POST'])
+def rescrape_cortland_voice_article(article_id):
+    return _rescrape_article(article_id, expected_source='voice')
+
+
+@app.route('/rescrape/cortland-standard/<int:article_id>', methods=['POST'])
+def rescrape_cortland_standard_article(article_id):
+    return _rescrape_article(article_id, expected_source='standard')
 
 
 if __name__ == '__main__':
