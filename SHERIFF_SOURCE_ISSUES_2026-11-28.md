@@ -11,9 +11,9 @@
 - [x] SHR-003 (P0): Implement initial Sheriff discovery/article parser module
   - Completed: `police_fire/cortland_county_sheriff/scrape_articles.py` (URL validation, listing discovery, article fetch/parse)
 
-- [ ] SHR-004 (P0): Validate selectors against live page variants and archive pagination behavior
+- [x] SHR-004 (P0): Validate selectors against live page variants and archive pagination behavior
   - Acceptance: at least two real-page fixtures (listing + article variant) and robust fallback selectors
-  - Progress: selector fallback coverage added with synthetic variant tests in `tests/test_sheriff_scrape.py`
+  - Completed: added saved live fixtures in `tests/fixtures/sheriff/` (page 1, page 191, and historical article variant) with fixture-backed tests in `tests/test_sheriff_scrape.py`
 
 - [x] SHR-005 (P1): Add source-specific refresh runbook steps (audit/preview/apply/parse)
   - Completed: README includes bounded Sheriff audit/preview/apply/parse commands and pilot caveats

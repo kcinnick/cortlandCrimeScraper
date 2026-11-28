@@ -199,20 +199,24 @@ figures are a partial refresh, not complete historical coverage (issue #128).
 
 ### Cortland County Sheriff press releases (pilot source)
 
-The Sheriff source currently uses bounded website discovery from
-`https://www.cortlandcountysheriffny.gov/newspressreleases` and routes through
-the same refresh runner safety controls. Start with audit/preview before apply:
+The Sheriff source uses bounded website discovery from
+`https://www.cortlandcountysheriffny.gov/newspressreleases` (including paginated
+archive pages via `?page=`) and routes through the same refresh runner safety
+controls. Start with audit/preview before apply:
 
 ```powershell
 .\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --audit-only
 .\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --max-pages 1 --max-articles 5
+.\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --max-pages 25 --max-articles 50
 .\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --apply --max-pages 1 --max-articles 5
 .\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --apply --parse-only --max-articles 5
+.\.venv-review\Scripts\python.exe -m police_fire.refresh_data --source sheriff --environment development --apply --parse-only --auto-verify --max-articles 5
 ```
 
 Use production writes only after backup validation, as with other sources. This
 pilot should stay bounded until selector stability is confirmed across multiple
-page variants.
+page variants. `--auto-verify` is optional and conservative: it only marks
+articles verified when strict source-linked checks pass.
 
 ### Backfill 2025 and all earlier available reporting
 
@@ -296,6 +300,20 @@ This previews only. Add `--apply` to write after a successful production backup;
 updates commit per article. Repeating the completed batch repair proposes zero
 updates. Article, incident, and charge counts are unchanged, and records remain
 unverified.
+
+### Standardize charge names and categories
+
+Charge strings can drift over time (capitalization, spelling variants, near-duplicates).
+Use the normalization helper to canonicalize `charges.crime`, assign stable categories,
+and detect/remove duplicate rows created by equivalent charge text.
+
+```powershell
+.\.venv-review\Scripts\python.exe -m police_fire.data_normalization.standardize_charge_catalog --environment development --limit 200
+.\.venv-review\Scripts\python.exe -m police_fire.data_normalization.standardize_charge_catalog --environment development --apply
+```
+
+Run production with the same pattern only after backup and change review. Start
+with preview (no `--apply`) to inspect counts before writes.
 
 ### Local app preview
 

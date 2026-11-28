@@ -1,5 +1,6 @@
 from datetime import date
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -9,7 +10,15 @@ from models.incident import Incident
 from models.incident_location import IncidentLocation
 from police_fire.test_database import setup_database
 from police_fire.cortland_voice import scrape_articles
-from police_fire.refresh_data import backfill_incident_dates, parse_article, validate_incidents, main, source_fetchers
+from police_fire.refresh_data import (
+    auto_verify_article,
+    backfill_incident_dates,
+    can_auto_verify_incidents,
+    main,
+    parse_article,
+    source_fetchers,
+    validate_incidents,
+)
 
 
 def article():
@@ -47,6 +56,25 @@ def test_parse_idempotent(setup_database):
     assert source.incidents_verified is False
 
 
+def test_parse_auto_verify_sets_verified_for_strict_match(setup_database):
+    source = Article(url='https://cortlandvoice.com/2026/11/25/example/',
+                     date_published=date(2026, 11, 25), content='Example Person was charged in this report.')
+    setup_database.add(source)
+    setup_database.commit()
+    query = Mock(return_value=json.dumps(payload()))
+    assert parse_article(setup_database, source, query, auto_verify=True) == 1
+    assert source.incidents_verified is True
+
+
+def test_can_auto_verify_rejects_missing_name_mention():
+    source = article()
+    incident = Incident(
+        accused_name='Example Person',
+        incident_reported_date=date(2026, 11, 25),
+    )
+    assert can_auto_verify_incidents(source, [incident]) is False
+
+
 def test_parse_invalid_atomic(setup_database):
     source = article()
     setup_database.add(source)
@@ -78,6 +106,30 @@ def test_parse_sheriff_attribution(setup_database):
     assert result.incident_location_id is not None
     assert result.cortlandStandardSource is None
     assert result.cortlandVoiceSource is None
+
+
+def test_auto_verify_article_updates_existing_parsed_article(setup_database):
+    source = Article(url='https://cortlandvoice.com/2026/11/25/example/',
+                     date_published=date(2026, 11, 25),
+                     incidents_scraped=True,
+                     incidents_verified=False,
+                     content='Example Person was identified by police.')
+    record = Incident(
+        accused_name='Example Person',
+        charges='Example allegation',
+        details='Reported incident',
+        legal_actions='N/A',
+        accused_age='N/A',
+        accused_location='N/A',
+        incident_location='N/A',
+        incident_reported_date=date(2026, 11, 25),
+        cortlandVoiceSource=source.url,
+    )
+    setup_database.add_all([source, record])
+    setup_database.commit()
+    assert auto_verify_article(setup_database, source) is True
+    setup_database.commit()
+    assert source.incidents_verified is True
 
 
 def test_source_fetchers_routes_sheriff_source():
@@ -183,6 +235,41 @@ def test_fetch_parses_html(monkeypatch):
 def test_parser_requires_apply():
     with pytest.raises(SystemExit):
         main(['--parse'])
+
+
+def test_auto_verify_requires_apply():
+    with pytest.raises(SystemExit):
+        main(['--auto-verify'])
+
+
+def test_validate_backup_dump_requires_pg_restore(monkeypatch):
+    from police_fire import refresh_data
+    monkeypatch.setattr(refresh_data.shutil, 'which', lambda name: None)
+    with pytest.raises(RuntimeError, match='pg_restore'):
+        refresh_data.validate_backup_dump(Path('downloads/backups/example.dump'))
+
+
+def test_validate_backup_dump_rejects_failed_list(monkeypatch):
+    from police_fire import refresh_data
+    monkeypatch.setattr(refresh_data.shutil, 'which', lambda name: 'pg_restore')
+    monkeypatch.setattr(refresh_data.subprocess, 'run', lambda *args, **kwargs: Mock(returncode=1, stdout=b''))
+    with pytest.raises(RuntimeError, match='validation failed'):
+        refresh_data.validate_backup_dump(Path('downloads/backups/example.dump'))
+
+
+def test_check_schema_compatibility_raises_on_missing_columns(monkeypatch):
+    from police_fire import refresh_data
+
+    class FakeInspector:
+        def get_columns(self, table_name, schema=None):
+            if table_name == 'incident':
+                return [{'name': 'id'}]
+            table = {'article': Article, 'charges': refresh_data.Charges}[table_name]
+            return [{'name': column.name} for column in table.__table__.columns]
+
+    monkeypatch.setattr(refresh_data, 'inspect', lambda engine: FakeInspector())
+    with pytest.raises(RuntimeError, match='Schema mismatch'):
+        refresh_data.check_schema_compatibility(object())
 
 
 def test_audit_only_no_fetch(setup_database, monkeypatch):
