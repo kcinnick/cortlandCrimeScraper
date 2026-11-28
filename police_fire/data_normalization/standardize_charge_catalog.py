@@ -26,6 +26,23 @@ CATEGORY_DEFAULTS = {
     'traffic_infraction': 'Traffic Violations',
 }
 
+LIFECYCLE_PATTERNS = [
+    (re.compile(r'\b(arrest(ed)?|taken into custody|booked)\b', re.I), 'arrested'),
+    (re.compile(r'\b(charged?|indicted|arraigned?)\b', re.I), 'charged'),
+    (re.compile(r'\b(pled|plea|pleaded|guilty plea|admitted)\b', re.I), 'pleaded'),
+    (re.compile(r'\b(convict(ed|ion)?|found guilty|sentenced)\b', re.I), 'convicted'),
+    (re.compile(r'\b(dismissed|acquitted|not guilty|dropped)\b', re.I), 'dismissed'),
+]
+
+LIFECYCLE_RANK = {
+    'unknown': 0,
+    'arrested': 1,
+    'charged': 2,
+    'pleaded': 3,
+    'convicted': 4,
+    'dismissed': 4,
+}
+
 
 def _normalize_spaces(value):
     return ' '.join((value or '').replace('\n', ' ').replace('\r', ' ').split())
@@ -50,16 +67,34 @@ def infer_charge_category(crime, charge_class):
     return CATEGORY_DEFAULTS.get((charge_class or '').lower(), 'Other')
 
 
+def infer_lifecycle_state(*values):
+    text = _normalize_spaces(' '.join(v for v in values if v))
+    for pattern, state in LIFECYCLE_PATTERNS:
+        if pattern.search(text):
+            return state
+    return 'unknown'
+
+
+def _stable_charge_fingerprint(charge):
+    source = standardize_charge_name(charge.crime or charge.charge_description or '')
+    source = source.lower()
+    source = re.sub(r'\b(arrest(ed)?|charged?|indicted|arraigned?|pled|plea|pleaded|convict(ed|ion)?|found guilty|sentenced|dismissed|acquitted|not guilty|dropped)\b', ' ', source)
+    source = re.sub(r'[^a-z0-9 ]+', ' ', source)
+    return _normalize_spaces(source)
+
+
+def _has_terminal_conflict(first_state, second_state):
+    return {first_state, second_state} == {'convicted', 'dismissed'}
+
+
 def _dedup_key(charge):
     return (
         charge.incident_id,
         (charge.charged_name or '').strip().lower(),
-        (charge.charge_description or '').strip().lower(),
-        (charge.crime or '').strip().lower(),
+        _stable_charge_fingerprint(charge),
         (charge.charge_class or '').strip().lower(),
         charge.degree,
         charge.counts,
-        (charge.category or '').strip().lower(),
     )
 
 
@@ -72,6 +107,9 @@ def standardize_charges(session, apply=False, limit=None):
     updated_names = 0
     updated_categories = 0
     duplicate_ids = []
+    lifecycle_counts = {state: 0 for state in LIFECYCLE_RANK}
+    lifecycle_promotions = 0
+    conflict_ids = []
     seen = {}
 
     for charge in charges:
@@ -87,11 +125,28 @@ def standardize_charges(session, apply=False, limit=None):
             if apply:
                 charge.category = canonical_category
 
+        state = infer_lifecycle_state(charge.charge_description, charge.crime)
+        lifecycle_counts[state] += 1
+
         key = _dedup_key(charge)
         first = seen.get(key)
         if first is None:
-            seen[key] = charge.id
+            seen[key] = charge
         else:
+            first_state = infer_lifecycle_state(first.charge_description, first.crime)
+            if _has_terminal_conflict(first_state, state):
+                conflict_ids.append(charge.id)
+                continue
+
+            first_rank = LIFECYCLE_RANK[first_state]
+            current_rank = LIFECYCLE_RANK[state]
+            if current_rank > first_rank:
+                lifecycle_promotions += 1
+                if apply:
+                    first.charge_description = charge.charge_description
+                    first.crime = charge.crime
+                    first.category = charge.category
+
             duplicate_ids.append(charge.id)
             if apply:
                 session.delete(charge)
@@ -103,8 +158,12 @@ def standardize_charges(session, apply=False, limit=None):
         'scanned': len(charges),
         'updated_names': updated_names,
         'updated_categories': updated_categories,
+        'lifecycle_counts': lifecycle_counts,
+        'lifecycle_promotions': lifecycle_promotions,
         'duplicates_found': len(duplicate_ids),
         'duplicate_ids': duplicate_ids,
+        'conflicts_kept': len(conflict_ids),
+        'conflict_ids': conflict_ids,
         'apply': apply,
     }
 
