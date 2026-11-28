@@ -1,6 +1,7 @@
 import os
 import hmac
 import secrets
+import logging
 from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
@@ -16,6 +17,9 @@ from flask_app.forms import VerificationForm, IncidentForm
 from models.article import Article
 from models.charges import Charges
 from models.incident import Incident
+
+logger = logging.getLogger(__name__)
+
 app = Flask(__name__)
 app.config.update(
     SECRET_KEY=os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32),
@@ -226,8 +230,14 @@ def verify_article(article_id):
     else:
         raise ValueError('Article URL does not contain a recognized source.')
 
-    print('cortlandVoiceAssociatedIncidents: ', cortland_voice_associated_incidents)
-    print('cortlandStandardAssociatedIncidents: ', cortland_standard_associated_incidents)
+    logger.debug(
+        'verify_article incident sets loaded',
+        extra={
+            'article_id': article.id,
+            'voice_incident_count': len(cortland_voice_associated_incidents),
+            'standard_incident_count': len(cortland_standard_associated_incidents),
+        },
+    )
 
     all_associated_incidents = []
 
@@ -240,18 +250,30 @@ def verify_article(article_id):
 
             for existing_incident in incidents:
                 existing_incident_reported_date = existing_incident.incident_reported_date
-                print('new incident reported date: ', new_incident_reported_date)
-                print('existing incident reported date: ', existing_incident_reported_date)
+                logger.debug(
+                    'comparing standard incident dates',
+                    extra={
+                        'article_id': article.id,
+                        'new_incident_reported_date': str(new_incident_reported_date),
+                        'existing_incident_reported_date': str(existing_incident_reported_date),
+                    },
+                )
                 # if the incident_reported_date is within a week of the new incident
                 if new_incident_reported_date - timedelta(
                         days=5) <= existing_incident_reported_date <= new_incident_reported_date + timedelta(days=5):
-                    print('Duplicate incident found in Cortland Standard.')
+                    logger.info(
+                        'duplicate candidate found in cortland standard set',
+                        extra={'article_id': article.id, 'incident_id': existing_incident.id},
+                    )
                     #
                     if existing_incident not in all_associated_incidents:
                         all_associated_incidents.append(existing_incident)
     elif cortlandVoice:
         for cortland_voice_incident in cortland_voice_associated_incidents:
-            print(cortland_voice_incident)
+            logger.debug(
+                'processing voice incident candidate',
+                extra={'article_id': article.id, 'incident_id': cortland_voice_incident.id},
+            )
             incidents = db_session.query(Incident).filter(
                 Incident.accused_name == cortland_voice_incident.accused_name,
             ).order_by(Incident.incident_reported_date.asc()).all()
@@ -259,12 +281,21 @@ def verify_article(article_id):
 
             for existing_incident in incidents:
                 existing_incident_reported_date = existing_incident.incident_reported_date
-                print('new incident reported date: ', new_incident_reported_date)
-                print('existing incident reported date: ', existing_incident_reported_date)
+                logger.debug(
+                    'comparing voice incident dates',
+                    extra={
+                        'article_id': article.id,
+                        'new_incident_reported_date': str(new_incident_reported_date),
+                        'existing_incident_reported_date': str(existing_incident_reported_date),
+                    },
+                )
                 # if the incident_reported_date is within a week of the new incident
                 if new_incident_reported_date - timedelta(
                         days=5) <= existing_incident_reported_date <= new_incident_reported_date + timedelta(days=5):
-                    print('Duplicate incident found in Cortland Voice.')
+                    logger.info(
+                        'duplicate candidate found in cortland voice set',
+                        extra={'article_id': article.id, 'incident_id': existing_incident.id},
+                    )
                     if existing_incident not in all_associated_incidents:
                         all_associated_incidents.append(existing_incident)
 
@@ -338,16 +369,21 @@ def update_verification(article_id):
     form = VerificationForm(csrf_enabled=True)  # Create a VerificationForm instance
 
     if form.validate_on_submit():
-        print(form.data)
         is_verified = form.verified.data  # Access the checkbox value using .data
-        print(f"Checkbox is checked: {is_verified}")
+        logger.info(
+            'article verification updated',
+            extra={'article_id': article.id, 'is_verified': bool(is_verified)},
+        )
         article.incidents_verified = is_verified
         db_session.commit()  # Commit changes to the database
 
         # Redirect to verify_incidents route after successful update
         return redirect(url_for('verify_incidents'))
     else:
-        print('form errors: ', form.errors)  # Print errors if validation fails
+        logger.warning(
+            'article verification form validation failed',
+            extra={'article_id': article.id, 'errors': form.errors},
+        )
 
     return render_template('verify_article.html', article=article, form=form)
 
