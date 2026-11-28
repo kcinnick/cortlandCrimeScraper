@@ -242,6 +242,11 @@ def test_auto_verify_requires_apply():
         main(['--auto-verify'])
 
 
+def test_publication_window_rejects_invalid_bounds():
+    with pytest.raises(SystemExit):
+        main(['--since-publication', '2026-01-02', '--until-publication', '2026-01-01'])
+
+
 def test_validate_backup_dump_requires_pg_restore(monkeypatch):
     from police_fire import refresh_data
     monkeypatch.setattr(refresh_data.shutil, 'which', lambda name: None)
@@ -325,6 +330,32 @@ def test_sheriff_preview_uses_sheriff_discovery(setup_database, monkeypatch):
     main(['--source', 'sheriff', '--max-articles', '1'])
     discovery.assert_called_once_with(1)
     fetch.assert_called_once_with(sheriff_article().url)
+
+
+def test_publication_window_skips_newer_articles(setup_database, monkeypatch):
+    from police_fire import refresh_data
+
+    newer = Article(url='https://cortlandvoice.com/newer/', date_published=date(2026, 11, 25), content='newer')
+    older = Article(url='https://cortlandvoice.com/older/', date_published=date(2025, 12, 30), content='older')
+    urls = [newer.url, older.url]
+    fetched_by_url = {newer.url: newer, older.url: older}
+
+    monkeypatch.setattr(refresh_data, 'get_database_session', lambda *args, **kwargs: (setup_database, setup_database.bind))
+    monkeypatch.setattr(refresh_data, 'get_article_urls', lambda page: urls if page == 1 else [])
+    fetch = Mock(side_effect=lambda url: fetched_by_url[url])
+    monkeypatch.setattr(refresh_data, 'fetch_article', fetch)
+    monkeypatch.setattr(refresh_data.time, 'sleep', lambda seconds: None)
+
+    main([
+        '--source', 'voice',
+        '--max-pages', '1',
+        '--max-articles', '1',
+        '--until-publication', '2025-12-31',
+    ])
+
+    assert fetch.call_count == 2
+    assert fetch.call_args_list[0].args[0] == newer.url
+    assert fetch.call_args_list[1].args[0] == older.url
 
 
 def test_production_backup_failure_stops_ingestion(setup_database, monkeypatch):

@@ -265,6 +265,24 @@ def positive_int(value):
     return result
 
 
+def iso_date(value):
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('Expected YYYY-MM-DD') from exc
+
+
+def within_publication_window(published, since=None, until=None):
+    if published is None:
+        return False
+    publication = publication_date(published)
+    if since is not None and publication < since:
+        return False
+    if until is not None and publication > until:
+        return False
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--environment', choices=['development', 'test', 'production'], default='development')
@@ -272,6 +290,10 @@ def main(argv=None):
     parser.add_argument('--import-file', type=Path, help='Publisher-authorized Standard JSON export (no website requests)')
     parser.add_argument('--max-pages', type=positive_int, default=1)
     parser.add_argument('--max-articles', type=positive_int, default=5)
+    parser.add_argument('--since-publication', type=iso_date,
+                        help='Only process articles on/after YYYY-MM-DD publication date')
+    parser.add_argument('--until-publication', type=iso_date,
+                        help='Only process articles on/before YYYY-MM-DD publication date')
     parser.add_argument('--audit-only', action='store_true')
     parser.add_argument('--env-file', type=Path, help='Load a local ignored credentials file')
     parser.add_argument('--parse-only', action='store_true', help='Parse stored articles without website requests')
@@ -289,6 +311,8 @@ def main(argv=None):
         load_dotenv(args.env_file, override=True)
     if args.parse_only:
         args.parse = True
+    if args.since_publication and args.until_publication and args.since_publication > args.until_publication:
+        parser.error('--since-publication cannot be later than --until-publication')
     if args.backfill_dates and (args.parse or args.import_file):
         parser.error('--backfill-dates cannot be combined with parsing or importing')
     if args.import_file and (args.source != 'standard' or args.parse_only):
@@ -317,6 +341,10 @@ def main(argv=None):
             ).limit(args.max_articles).all()
             updated = 0
             for article in articles:
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
                 changes = backfill_incident_dates(session, article, apply=args.apply)
                 print(json.dumps({'article_id': article.id,
                                   'action': 'update' if args.apply else 'preview', 'dates': changes}))
@@ -328,6 +356,10 @@ def main(argv=None):
         if imported is not None:
             for article in imported:
                 if session.query(Article).filter_by(url=article.url).first():
+                    continue
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
                     continue
                 print(json.dumps({'url': article.url, 'date_published': str(article.date_published),
                                   'action': 'insert' if args.apply else 'preview'}))
@@ -350,6 +382,10 @@ def main(argv=None):
                     continue
                 seen.add(url)
                 article = fetch_source_article(url)
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
                 print(json.dumps({'url': url, 'date_published': str(article.date_published),
                                   'action': 'insert' if args.apply else 'preview'}))
                 if args.apply:
@@ -371,6 +407,10 @@ def main(argv=None):
                 Article.incidents_scraped.is_not(True),
             ).order_by(Article.date_published.desc(), Article.id.desc()).limit(args.max_articles).all()
             for article in articles:
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
                 print(json.dumps({'article_id': article.id,
                                   'new_incidents': parse_article(session, article, auto_verify=args.auto_verify)}))
         if args.auto_verify and not args.parse:
@@ -379,6 +419,10 @@ def main(argv=None):
                 Article.incidents_scraped.is_(True),
             ).order_by(Article.date_published.desc(), Article.id.desc()).limit(args.max_articles).all()
             for article in articles:
+                if not within_publication_window(
+                    article.date_published, since=args.since_publication, until=args.until_publication,
+                ):
+                    continue
                 verified = auto_verify_article(session, article)
                 print(json.dumps({'article_id': article.id, 'auto_verified': verified}))
             session.commit()
