@@ -48,6 +48,7 @@ def scrape_unstructured_incident_details(article, DBsession, client=None):
         print('incident: ', incident)
         incident = Incident(
             cortlandStandardSource=article.url,
+            article_id=article.id,
             incident_reported_date=article.date_published,
             accused_name=incident['accused_name'],
             accused_age=incident['accused_age'],

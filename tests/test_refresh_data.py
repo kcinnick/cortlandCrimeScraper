@@ -106,6 +106,7 @@ def test_parse_sheriff_attribution(setup_database):
     assert result.incident_location_id is not None
     assert result.cortlandStandardSource is None
     assert result.cortlandVoiceSource is None
+    assert result.article_id == source.id
 
 
 def test_auto_verify_article_updates_existing_parsed_article(setup_database):

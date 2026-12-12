@@ -22,6 +22,7 @@ class Incident(Base):
     incident_location_lat = Column(String, nullable=True)
     incident_location_lng = Column(String, nullable=True)
     incident_location_id = Column(Integer, ForeignKey('public.incident_location.id'), nullable=True)
+    article_id = Column(Integer, ForeignKey('public.article.id'), nullable=True, index=True)
 
     cortlandStandardSource = Column(String)
     cortlandVoiceSource = Column(String)

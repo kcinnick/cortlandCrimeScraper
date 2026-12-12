@@ -140,7 +140,7 @@ def backup_database(engine):
 
 
 def validate_incidents(payload, article, session=None):
-    attribution = {source_column(article.url).key: article.url}
+    attribution = {source_column(article.url).key: article.url, 'article_id': article.id}
     if not isinstance(payload, dict) or not isinstance(payload.get('incidents'), list):
         raise ValueError('Expected a JSON object containing an incidents list')
     records = []
