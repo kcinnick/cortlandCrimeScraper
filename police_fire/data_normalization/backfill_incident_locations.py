@@ -5,6 +5,7 @@ from collections import defaultdict
 from database import get_database_session
 from models.incident import Incident
 from models.incident_location import IncidentLocation
+from police_fire.utilities.sentinels import clean_placeholder
 
 
 def normalize_location_text(value):
@@ -15,15 +16,15 @@ def normalize_location_text(value):
 
 
 def get_or_create_location(session, text, latitude, longitude):
+    text = clean_placeholder(text)
     normalized = normalize_location_text(text)
     if normalized is None:
         return None, False
     existing = session.query(IncidentLocation).filter_by(
-        location_text_normalized=normalized,
-        latitude=latitude,
-        longitude=longitude,
-    ).first()
+        location_text_normalized=normalized).first()
     if existing:
+        if existing.latitude is None and latitude is not None:
+            existing.latitude, existing.longitude = latitude, longitude
         return existing, False
     location = IncidentLocation(
         location_text=text.strip(),

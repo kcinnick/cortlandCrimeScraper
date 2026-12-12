@@ -60,6 +60,15 @@ def resolve_reference(reference, published):
         return None
 
 
+def sanitize_incident_date(incident_date, reported):
+    """An event cannot postdate its own report; unknown stays unknown (None)."""
+    if incident_date is None or reported is None:
+        return incident_date
+    if publication_date(incident_date) > publication_date(reported):
+        return None
+    return incident_date
+
+
 def infer_incident_date(details, legal_actions, published):
     """Prefer an occurrence date; otherwise use an explicitly dated arrest/charge.
 

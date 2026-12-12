@@ -9,7 +9,7 @@ class IncidentLocation(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     location_text = Column(String, nullable=False)
-    location_text_normalized = Column(String, nullable=False)
+    location_text_normalized = Column(String, nullable=False, unique=True, index=True)
     latitude = Column(String, nullable=True)
     longitude = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

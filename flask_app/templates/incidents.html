@@ -20,7 +20,7 @@
               {{ incident.incident_reported_date }}
           </td>
           <td width="100px">
-            {% for name in incident.accused_name.split(',') %}
+            {% for name in (incident.accused_name or '').split(',') if name.strip() %}
               <a href="{{ url_for('charges', person_name=name.strip()) }}">{{ name.strip() }}</a>
               {% if not loop.last %}, {% endif %}
             {% endfor %}

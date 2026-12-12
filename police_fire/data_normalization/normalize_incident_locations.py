@@ -37,7 +37,7 @@ def normalize_incident_location(value):
 
     lowered = cleaned.lower()
     if any(token in lowered for token in UNKNOWN_LOCATION_PATTERNS):
-        return 'N/A'
+        return None
     if cleaned.startswith('The incident took place at '):
         cleaned = cleaned.replace('The incident took place at ', '', 1).strip()
 

@@ -71,9 +71,9 @@ def scrape_unstructured_incident_details(article, DBsession, client=None):
             if incident.accused_name == 'N/A':
                 print('No accused name found.  Not adding to database.')
                 return
-            if incident.accused_age in ['N/A', '0', 0]:
+            if incident.accused_age in ['N/A', '0', 0, None]:
                 nulls_found += 1
-            if incident.accused_location == 'N/A':
+            if incident.accused_location in ('N/A', None):
                 nulls_found += 1
             if incident.charges == 'N/A':
                 nulls_found += 1

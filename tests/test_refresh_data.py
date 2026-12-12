@@ -35,7 +35,7 @@ def payload():
     return {'incidents': [{
         'accused_name': 'Example Person', 'charges': 'Example allegation',
         'details': 'Reported incident', 'legal_actions': 'N/A', 'accused_age': 'N/A',
-        'accused_location': 'N/A', 'incident_location': 'N/A', 'incident_date': None,
+        'accused_location': 'N/A',         'incident_location': 'Main Street, Cortland', 'incident_date': None,
     }]}
 
 
