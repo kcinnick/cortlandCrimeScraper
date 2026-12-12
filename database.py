@@ -13,21 +13,25 @@ from models.article import Article
 from base import Base
 
 
-def get_database_session(environment='development', create_tables=True):
-    database_username = os.getenv('DATABASE_USERNAME')
-    database_password = os.getenv('DATABASE_PASSWORD')
-    databases = {
-        'test': 'cortlandstandard_test',
-        'development': 'cortlandstandard_dev', 'dev': 'cortlandstandard_dev',
-        'production': 'cortlandstandard', 'prod': 'cortlandstandard',
-    }
-    if environment not in databases:
+DATABASE_NAMES = {
+    'test': 'cortlandstandard_test',
+    'development': 'cortlandstandard_dev', 'dev': 'cortlandstandard_dev',
+    'production': 'cortlandstandard', 'prod': 'cortlandstandard',
+}
+
+
+def get_database_url(environment='development'):
+    if environment not in DATABASE_NAMES:
         raise ValueError(f'Unknown database environment: {environment!r}')
-    DATABASE_URI = URL.create(
-        'postgresql+psycopg2', username=database_username,
-        password=database_password, host=os.getenv('DATABASE_HOST', 'localhost'),
-        port=int(os.getenv('DATABASE_PORT', '5432')), database=databases[environment],
+    return URL.create(
+        'postgresql+psycopg2', username=os.getenv('DATABASE_USERNAME'),
+        password=os.getenv('DATABASE_PASSWORD'), host=os.getenv('DATABASE_HOST', 'localhost'),
+        port=int(os.getenv('DATABASE_PORT', '5432')), database=DATABASE_NAMES[environment],
     )
+
+
+def get_database_session(environment='development', create_tables=True):
+    DATABASE_URI = get_database_url(environment)
 
     engine = create_engine(DATABASE_URI, echo=False)
     Session = sessionmaker(bind=engine)

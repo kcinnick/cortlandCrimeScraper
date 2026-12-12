@@ -29,6 +29,35 @@ login helper uses `LOGIN_EMAIL` and `LOGIN_PASSWORD`; the current browser export
 uses normal manual sign-in in a dedicated local profile. Cortland Voice is public
 and does not require a login for its news articles.
 
+### Schema migrations (Alembic)
+
+`alembic.ini` lives at the repository root; credentials come from the
+`DATABASE_*` environment variables. Target a database with
+`-x environment=development|test|production` (default `development`, or set
+`ALEMBIC_ENVIRONMENT`). Run from the venv so the installed package, not the local
+`alembic/` folder, is imported:
+
+```powershell
+.\.venv-review\Scripts\python.exe -m alembic -x environment=development current
+.\.venv-review\Scripts\python.exe -m alembic -x environment=development upgrade head
+```
+
+There is a single head (`c4f1a9e07d52`, merging the Standard and Sheriff/location
+branches). Production still records the two old heads until you back it up and
+run `upgrade head` there. `alembic check` still reports model/schema drift (missing
+`pdf` table, schema-qualified FKs, indexes absent from models); tracked in #142.
+
+### Rebuild the development database from production
+
+```powershell
+.\.venv-review\Scripts\python.exe -m scripts.seed_dev_from_prod --env-file .env.local          # dry run
+.\.venv-review\Scripts\python.exe -m scripts.seed_dev_from_prod --env-file .env.local --apply  # dump, validate, replace dev
+```
+
+This takes a validated read-only `pg_dump` of production and **drops and recreates**
+the target (`development` or `test`; production is refused). Use it to rehearse data
+reloads before any production `--apply`.
+
 ### Safe data refresh
 
 ```powershell
