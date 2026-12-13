@@ -80,7 +80,11 @@
           -
         {% endif %}
       </td>
-      <td>{{ incident.charges }}</td>
+      <td>{{ incident.charges }}
+        {% for d in (dispositions.get(incident.id) if dispositions else []) %}
+          <div class="small text-success"><strong>{{ d.disposition }}</strong>{% if d.disposition_date %} {{ d.disposition_date }}{% endif %}{% if d.sentence %} - {{ d.sentence }}{% endif %}</div>
+        {% endfor %}
+      </td>
       <td>
         {% set judgment = judgments.get(incident.id) if judgments else None %}
         {% if judgment %}
