@@ -7,16 +7,18 @@ import re
 from database import get_database_session
 from models.charges import Charges
 from police_fire.cortland_standard.scrape_charges_from_incidents import rename_charge_description
+from police_fire.utilities.charge_classification import ClassLookup, normalize_charge_class, parse_degree
 
 
 CATEGORY_RULES = [
-    (re.compile(r'\b(dwi|dui|intoxicated|blood-?alcohol|interlock|breath test)\b', re.I), 'DUI/DWI'),
-    (re.compile(r'\b(traffic|speed|signal|lane|license plate|tail lamp|headlight|registration)\b', re.I), 'Traffic Violations'),
+    (re.compile(r'\b(dwi|dui|intoxicated|blood-?alcohol|interlock|breath test|ability impaired|impaired by|chemical (screening )?test|leandra|open container|consumption of alcohol)\b', re.I), 'DUI/DWI'),
     (re.compile(r'\b(weapon|firearm|gun|ammo|ammunition)\b', re.I), 'Weapons Charges'),
-    (re.compile(r'\b(possession|controlled substance|meth|drug|marijuana|paraphernalia|hypodermic)\b', re.I), 'Drug Charges'),
-    (re.compile(r'\b(theft|larceny|stolen|burglary|robbery|forged|forgery|fraud)\b', re.I), 'Theft Charges'),
-    (re.compile(r'\b(harassment|assault|menacing|sex|sexual|rape)\b', re.I), 'Violent/Sexual Offenses'),
-    (re.compile(r'\b(obstruction|contempt|warrant|fleeing|evading|false|impersonation)\b', re.I), 'Obstruction/Compliance'),
+    (re.compile(r'\b(stolen property|theft|larceny|stolen|burglary|robbery|forged|forgery|fraud|defraud|falsifying|identity)\b', re.I), 'Theft Charges'),
+    (re.compile(r'\b(possession|controlled substance|meth|methamphetamine|drugs?|marijuana|cannabis|narcotics?|paraphernalia|hypodermic|synthetic)\b', re.I), 'Drug Charges'),
+    (re.compile(r'\b(harassment|assault|menacing|sex|sexual|rape|endangering|endangerment|forcible touching|strangulation|family offense|stalking|kidnapping|imprisonment|murder|manslaughter|abuse|obstruction of breathing|threat)\b', re.I), 'Violent/Sexual Offenses'),
+    (re.compile(r'\b(mischief|trespass|arson|graffiti|tampering|damage)\b', re.I), 'Property Offenses'),
+    (re.compile(r'\b(traffic|speed|speeding|signal|lane|license plate|plate lamps?|tail lamp|headlight|registration|registered|inspection|inspected|insurance|unlicensed|license|motor vehicle|driving|driver|reckless driving|keep right|stop sign|red light|turn|one-way|windshield|out of class|seat ?belt|cell ?phone|leaving the scene|hazard markings|view obstructed)\b', re.I), 'Traffic Violations'),
+    (re.compile(r'\b(obstruction|obstructing|contempt|warrant|fleeing|evading|false|impersonation|resisting arrest|disorderly|bail|failure to appear|ordinance|loitering|noise|barking|conspiracy)\b', re.I), 'Obstruction/Compliance'),
 ]
 
 CATEGORY_DEFAULTS = {
@@ -64,7 +66,7 @@ def infer_charge_category(crime, charge_class):
     for pattern, category in CATEGORY_RULES:
         if pattern.search(crime):
             return category
-    return CATEGORY_DEFAULTS.get((charge_class or '').lower(), 'Other')
+    return CATEGORY_DEFAULTS.get(normalize_charge_class(charge_class) or '', 'Other')
 
 
 def infer_lifecycle_state(*values):
@@ -103,9 +105,11 @@ def standardize_charges(session, apply=False, limit=None):
     if limit is not None:
         query = query.limit(limit)
     charges = query.all()
+    lookup = ClassLookup(session.query(Charges).all())
 
     updated_names = 0
     updated_categories = 0
+    reclassified = {'class_normalized': 0, 'class_inferred': 0, 'degree_parsed': 0, 'degree_inferred': 0}
     duplicate_ids = []
     lifecycle_counts = {state: 0 for state in LIFECYCLE_RANK}
     lifecycle_promotions = 0
@@ -119,7 +123,27 @@ def standardize_charges(session, apply=False, limit=None):
             if apply:
                 charge.crime = canonical
 
-        canonical_category = infer_charge_category(charge.crime or canonical or '', charge.charge_class)
+        new_class = normalize_charge_class(charge.charge_class)
+        if new_class != charge.charge_class:
+            reclassified['class_normalized'] += 1
+        new_degree = charge.degree
+        if new_degree is None:
+            new_degree = parse_degree(charge.charge_description, charge.crime)
+            if new_degree is not None:
+                reclassified['degree_parsed'] += 1
+        if new_class in (None, 'uncategorized'):
+            inferred = lookup.charge_class(canonical or charge.crime, new_degree)
+            if inferred:
+                new_class = inferred
+                reclassified['class_inferred'] += 1
+        if new_degree is None and new_class == 'felony':
+            new_degree = lookup.degree(canonical or charge.crime, new_class)
+            if new_degree is not None:
+                reclassified['degree_inferred'] += 1
+        if apply:
+            charge.charge_class, charge.degree = new_class, new_degree
+
+        canonical_category = infer_charge_category(charge.crime or canonical or '', new_class)
         if canonical_category != (charge.category or ''):
             updated_categories += 1
             if apply:
@@ -158,6 +182,7 @@ def standardize_charges(session, apply=False, limit=None):
         'scanned': len(charges),
         'updated_names': updated_names,
         'updated_categories': updated_categories,
+        'reclassified': reclassified,
         'lifecycle_counts': lifecycle_counts,
         'lifecycle_promotions': lifecycle_promotions,
         'duplicates_found': len(duplicate_ids),
@@ -170,10 +195,14 @@ def standardize_charges(session, apply=False, limit=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--env-file')
     parser.add_argument('--environment', choices=['development', 'test', 'production', 'dev', 'prod'], default='development')
     parser.add_argument('--apply', action='store_true', help='Write standardized names/categories and delete duplicates')
     parser.add_argument('--limit', type=int, help='Optionally limit scanned rows for bounded runs')
     args = parser.parse_args(argv)
+    if args.env_file:
+        from dotenv import load_dotenv
+        load_dotenv(args.env_file, override=True)
 
     session, engine = get_database_session(environment=args.environment, create_tables=False)
     try:

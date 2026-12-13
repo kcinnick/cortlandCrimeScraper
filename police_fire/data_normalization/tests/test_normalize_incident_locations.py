@@ -33,6 +33,6 @@ def test_main(setup_database, monkeypatch):
 
 def test_normalize_incident_location_handles_noise_and_unknowns():
     assert normalize_incident_location('The incident took place at Dryden.') == 'Dryden, New York'
-    assert normalize_incident_location("I'm sorry, I cannot determine this") == 'N/A'
+    assert normalize_incident_location("I'm sorry, I cannot determine this") is None
     assert normalize_incident_location('  ') is None
     assert normalize_incident_location(None) is None
