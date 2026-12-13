@@ -9,6 +9,7 @@ from alembic import context
 from base import Base
 from database import get_database_url
 import models.article, models.charges, models.incident, models.incident_location  # noqa: F401
+import models.incident_judgment  # noqa: F401
 import models.incidents_with_errors, models.pdf  # noqa: F401
 
 # this is the Alembic Config object, which provides

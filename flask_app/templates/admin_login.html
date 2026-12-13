@@ -1,0 +1,20 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<div style="max-width: 420px; margin: 40px auto;">
+  <h1>Admin login</h1>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}<div class="alert alert-{{ category }}">{{ message }}</div>{% endfor %}
+  {% endwith %}
+  {% if read_only %}
+    <p>This server is read-only. Restart with <code>python -m flask_app.run --allow-writes</code> to enable changes.</p>
+  {% else %}
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="token">Admin token</label>
+      <input type="password" id="token" name="token" class="form-control" autocomplete="off" required>
+      <button type="submit" class="btn btn-primary" style="margin-top: 10px;">Sign in</button>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}
