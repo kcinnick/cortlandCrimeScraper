@@ -2,6 +2,7 @@ import re
 from pprint import pprint
 
 from tqdm import tqdm
+from sqlalchemy import func
 from sqlalchemy.orm import object_session
 
 from database import get_database_session
@@ -1017,11 +1018,8 @@ def add_or_get_charge(session, charge_str, charge_type, accused_name, incident_i
         return
     charge = session.query(Charges).filter(
         Charges.charge_description == charge_str,
-        Charges.crime == cleaned_description,
-        Charges.charge_class == charge_type,
-        Charges.degree == cleaned_degree,
-        Charges.charged_name == accused_name,
-        Charges.counts == cleaned_counts,
+        func.coalesce(Charges.charged_name, '') == (accused_name or ''),
+        func.coalesce(Charges.counts, 0) == (cleaned_counts or 0),
         Charges.incident_id == incident_id
     ).first()
     if charge:
