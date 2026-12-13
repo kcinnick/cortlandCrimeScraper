@@ -3,7 +3,7 @@ import json
 import hmac
 import secrets
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -19,6 +19,7 @@ from models.article import Article
 from models.charges import Charges
 from models.incident import Incident
 from models.incident_judgment import IncidentJudgment
+from models.incident_disposition import IncidentDisposition
 from police_fire.utilities.utilities import get_response_for_query
 from police_fire.verification.llm_judge import judge_article, recommend_verification
 
@@ -357,6 +358,11 @@ def verify_article(article_id):
         if all_associated_incidents else {}
     for row in judgments.values():
         row.issue_list = json.loads(row.issues or '[]')
+    dispositions = defaultdict(list)
+    for row in db_session.query(IncidentDisposition).filter(
+            IncidentDisposition.incident_id.in_([i.id for i in all_associated_incidents])
+    ).order_by(IncidentDisposition.disposition_date) if all_associated_incidents else []:
+        dispositions[row.incident_id].append(row)
 
     return render_template(
         'verify_article.html',
@@ -364,6 +370,7 @@ def verify_article(article_id):
         incidents=all_associated_incidents,
         potentially_duplicate_incidents=potentially_duplicate_incidents,
         judgments=judgments,
+        dispositions=dispositions,
         form=form
     )
 
