@@ -46,6 +46,19 @@ def test_merge_moves_charges_and_fills_blanks(setup_database):
     assert session.query(Charges).filter_by(incident_id=keeper_id).count() == 1
 
 
+def test_merge_handles_charges_present_on_both(setup_database):
+    session = setup_database
+    keeper, dup = add(session), add(session, details='x')
+    for incident, extra in ((keeper, False), (dup, True)):
+        session.add(Charges(incident_id=incident.id, charge_description='DWI', charged_name='Pat Doe', counts=1))
+        if extra:
+            session.add(Charges(incident_id=incident.id, charge_description='Speeding', charged_name='Pat Doe', counts=1))
+    session.flush()
+    keeper_id = keeper.id
+    find_and_merge(session, answer(True), apply=True)
+    assert sorted(c.charge_description for c in session.query(Charges).filter_by(incident_id=keeper_id)) == ['DWI', 'Speeding']
+
+
 def test_low_confidence_not_same_and_dry_run_do_not_merge(setup_database):
     session = setup_database
     add(session)
