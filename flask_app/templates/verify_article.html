@@ -20,7 +20,16 @@
 
 <div class="add-incident-container" style="text-align: center; margin-bottom: 20px;">
     <a href="{{ url_for('add_incident') }}" class="btn btn-primary">Add Incident</a>
+    {% if not config.READ_ONLY %}
+    <form action="{{ url_for('judge_article_route', article_id=article.id) }}" method="POST" style="display: inline-block;">
+        {{ form.hidden_tag() }}
+        <button type="submit" class="btn btn-info">Run LLM judge</button>
+    </form>
+    {% endif %}
 </div>
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}<div class="alert alert-{{ category }}" style="text-align:center;">{{ message }}</div>{% endfor %}
+{% endwith %}
 
 <h2 style="text-align: center; margin-top: 20px;">Associated Incidents</h2>
 <div class="table-container">
@@ -33,6 +42,7 @@
       <th>Incident Date</th>
       <th>Person</th>
       <th>Charges</th>
+      <th>LLM judge</th>
       <th>Delete</th>
     </tr>
   </thead>
@@ -71,6 +81,15 @@
         {% endif %}
       </td>
       <td>{{ incident.charges }}</td>
+      <td>
+        {% set judgment = judgments.get(incident.id) if judgments else None %}
+        {% if judgment %}
+          <strong>{{ judgment.verdict }}</strong> ({{ '%.2f'|format(judgment.confidence) }})
+          {% for issue in judgment.issue_list %}<div class="text-danger small">{{ issue }}</div>{% endfor %}
+        {% else %}
+          -
+        {% endif %}
+      </td>
       <td>
         <form action="{{ url_for('delete_incident', incident_id=incident.id) }}" method="POST">
           {{ form.hidden_tag() }} <button type="submit" class="btn btn-danger">Delete</button>

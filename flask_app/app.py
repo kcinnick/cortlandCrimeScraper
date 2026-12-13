@@ -1,4 +1,5 @@
 import os
+import json
 import hmac
 import secrets
 import logging
@@ -6,7 +7,7 @@ from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
-from flask import Flask, render_template, jsonify, redirect, url_for, flash, g, request, abort
+from flask import Flask, render_template, jsonify, redirect, url_for, flash, g, request, abort, session
 from flask import send_from_directory
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import func
@@ -17,6 +18,9 @@ from flask_app.forms import VerificationForm, IncidentForm
 from models.article import Article
 from models.charges import Charges
 from models.incident import Incident
+from models.incident_judgment import IncidentJudgment
+from police_fire.utilities.utilities import get_response_for_query
+from police_fire.verification.llm_judge import judge_article, recommend_verification
 
 logger = logging.getLogger(__name__)
 
@@ -48,14 +52,49 @@ db_session = LocalProxy(get_request_session)
 def protect_writes():
     if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
         if app.config['READ_ONLY']:
-            abort(403, description='Read-only preview: database modifications are disabled.')
-        expected = app.config.get('ADMIN_TOKEN')
-        supplied = request.headers.get('X-Admin-Token', '')
-        if not expected or not hmac.compare_digest(expected, supplied):
-            abort(403, description='An administrative token is required.')
+            abort(403, description='Read-only preview: database modifications are disabled. '
+                                   'Restart with "python -m flask_app.run --allow-writes" to enable them.')
+        if request.endpoint == 'admin_login':
+            return
+        if not is_admin():
+            abort(403, description='An administrative login is required. Sign in at /admin/login.')
+
+
+def is_admin():
+    expected = app.config.get('ADMIN_TOKEN')
+    if not expected:
+        return False
+    supplied = request.headers.get('X-Admin-Token', '')
+    return hmac.compare_digest(expected, supplied) or bool(session.get('is_admin'))
 
 
 csrf = CSRFProtect(app)
+
+
+@app.errorhandler(403)
+def forbidden(error):
+    return render_template('forbidden.html', message=error.description), 403
+
+
+@app.route('/admin/login', methods=['GET', 'POST'])
+def admin_login():
+    if request.method == 'POST':
+        expected = app.config.get('ADMIN_TOKEN')
+        supplied = request.form.get('token', '')
+        if expected and hmac.compare_digest(expected, supplied):
+            session['is_admin'] = True
+            flash('Signed in. Database changes are enabled for this session.', 'success')
+            next_url = request.args.get('next') or ''
+            safe = next_url.startswith('/') and not next_url.startswith('//')
+            return redirect(next_url if safe else url_for('verify_incidents'))
+        flash('Invalid token.', 'danger')
+    return render_template('admin_login.html', read_only=app.config['READ_ONLY'])
+
+
+@app.route('/admin/logout', methods=['POST'])
+def admin_logout():
+    session.pop('is_admin', None)
+    return redirect(url_for('index'))
 
 
 @app.teardown_appcontext
@@ -313,13 +352,42 @@ def verify_article(article_id):
             if incident not in all_associated_incidents:
                 potentially_duplicate_incidents.append(incident)
 
+    judgments = {row.incident_id: row for row in db_session.query(IncidentJudgment).filter(
+        IncidentJudgment.incident_id.in_([i.id for i in all_associated_incidents]))} \
+        if all_associated_incidents else {}
+    for row in judgments.values():
+        row.issue_list = json.loads(row.issues or '[]')
+
     return render_template(
         'verify_article.html',
         article=article,
         incidents=all_associated_incidents,
         potentially_duplicate_incidents=potentially_duplicate_incidents,
+        judgments=judgments,
         form=form
     )
+
+
+@app.route('/judge-article/<int:article_id>', methods=['POST'])
+def judge_article_route(article_id):
+    article = db_session.query(Article).filter(Article.id == article_id).first()
+    if article is None:
+        abort(404)
+    query = app.config.get('LLM_QUERY') or get_response_for_query
+    try:
+        results = judge_article(db_session, article, query)
+        db_session.commit()
+    except Exception:
+        db_session.rollback()
+        logger.exception('LLM judge failed', extra={'article_id': article_id})
+        flash('The LLM judge failed; see server log.', 'danger')
+        return redirect(url_for('verify_article', article_id=article_id))
+    judged = [j for _i, j, _e in results if j]
+    errors = [e for _i, j, e in results if e]
+    flash(f'Judged {len(judged)} of {len(results)} incidents.'
+          f'{" Recommend verifying." if recommend_verification(judged) else ""}'
+          f'{" Skipped: " + "; ".join(sorted(set(errors))) if errors else ""}', 'info')
+    return redirect(url_for('verify_article', article_id=article_id))
 
 
 @app.route('/verify-article/pdfs/<int:year>/<string:month>/<string:day>', methods=['GET'])

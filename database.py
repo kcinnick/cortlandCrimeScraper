@@ -10,6 +10,7 @@ from models.incident import Incident
 from models.incident_location import IncidentLocation
 from models.charges import Charges
 from models.article import Article
+from models.incident_judgment import IncidentJudgment  # noqa: F401
 from base import Base
 
 
