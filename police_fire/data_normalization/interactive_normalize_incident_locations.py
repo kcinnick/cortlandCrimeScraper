@@ -44,11 +44,10 @@ def main():
     incidents = DBsession.query(Incident).filter(Incident.incident_location_lat == None, ).all()
     for incident in tqdm(incidents):
         incident_location = get_incident_location(DBsession, incident)
-        if incident_location.strip() == 'N/A':
+        if not incident_location or incident_location.strip() == 'N/A':
             continue
-        if incident_location:
-            print(incident_location)
-            choose_location_to_append(incident, incident_location, DBsession)
+        print(incident_location)
+        choose_location_to_append(incident, incident_location, DBsession)
 
     return
 

@@ -8,6 +8,7 @@ from tqdm import tqdm
 
 from database import get_database_session
 from models.article import Article
+from police_fire.utilities.urls import canonicalize_url
 from police_fire.utilities.utilities import login
 
 config = Config()
@@ -147,6 +148,7 @@ def get_article_urls(topics, keywords, byline, match_type, sub_types, start_date
 
 
 def get_or_create_article(article_url, section, DBsession, soup, headline, byline, date_published):
+    article_url = canonicalize_url(article_url)
     # try getting article from database by url
     article = DBsession.query(Article).filter_by(url=article_url).first()
     if article:
@@ -195,6 +197,7 @@ def get_article_and_details(article_url, logged_in_session):
 
 
 def scrape_article(article_url, logged_in_session, section, DBsession):
+    article_url = canonicalize_url(article_url)
     article = DBsession.query(Article).filter_by(url=article_url).first()
     if article:
         print('Article already in database.')

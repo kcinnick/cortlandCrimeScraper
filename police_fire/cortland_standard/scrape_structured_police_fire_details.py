@@ -117,6 +117,7 @@ def scrape_separate_incident_details(separate_incident_tags, article, DBsession)
             incident_location_id = location.id
         incident = Incident(
             cortlandStandardSource=article.url,
+            article_id=article.id,
             incident_reported_date=article.date_published,
             accused_age=accused_age,
             accused_location=accused_location,
@@ -355,6 +356,7 @@ def scrape_structured_incident_details(article, DBsession):
 
         incident = Incident(
             cortlandStandardSource=article.url,
+            article_id=article.id,
             incident_reported_date=article.date_published,
             accused_age=accused_age,
             accused_name=accused_name,

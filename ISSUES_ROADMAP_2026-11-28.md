@@ -69,10 +69,15 @@
 - Added bounded Sheriff source runbook commands in `README.md`.
 - Added dual-write location linkage in refresh/structured parsing plus geocoding resilience hardening with tests.
 - Expanded Sheriff parser coverage with retry/backoff and selector-fallback tests.
+- Added Sheriff archive pagination support (`?page=`) and date extraction fallbacks (headline/object-id) with expanded tests.
+- Added optional strict `--auto-verify` mode in refresh parsing for source-linked incidents with matching-name checks.
+- Filed follow-up hardening issues: #134 (backup validation), #135 (schema preflight), #136 (real-page sheriff fixtures), #137 (structured Flask mutation logging).
+- Added real sheriff page fixtures (`tests/fixtures/sheriff/`) and fixture-backed pagination/date parsing tests to start #136.
+- Added `police_fire/data_normalization/standardize_charge_catalog.py` for canonical charge naming, category assignment, and duplicate collapse with test coverage.
 
 ## Next issues to work down
 
-1. SHR-004 - validate Sheriff selectors against saved real-page fixtures and archive pagination variants.
-2. CCR-001 (Voice access) - coordinate publisher-approved acquisition channel/API.
-3. Logging migration follow-up - convert high-volume `print()` debugging paths in Flask/pipeline modules.
+1. #137 - replace Flask mutation-path `print()` statements with structured logging.
+2. Charge catalog follow-through - run bounded `standardize_charge_catalog` previews/apply in development then production.
+3. Sheriff ingest follow-through - run bounded 2025 import/parse passes after schema/migration validation.
 
