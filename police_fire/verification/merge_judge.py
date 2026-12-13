@@ -10,7 +10,7 @@ from itertools import combinations
 
 from models.charges import Charges
 from models.incident import Incident
-from scripts.dedupe_records import MERGE_FIELDS, dedupe_charges
+from scripts.dedupe_records import MERGE_FIELDS
 
 MAX_DAYS_APART = 14
 MERGE_CONFIDENCE = 0.9
@@ -106,9 +106,16 @@ def merge_incident(session, keeper, duplicate):
             setattr(keeper, field, getattr(duplicate, field))
     if duplicate.details and duplicate.details != keeper.details and duplicate.details not in (keeper.details or ''):
         keeper.details = f'{keeper.details}\n\n{duplicate.details}' if keeper.details else duplicate.details
-    session.query(Charges).filter_by(incident_id=duplicate.id).update({'incident_id': keeper.id})
+    keeper_keys = {(c.charge_description, c.charged_name or '', c.counts or 0)
+                   for c in session.query(Charges).filter_by(incident_id=keeper.id)}
+    for charge in session.query(Charges).filter_by(incident_id=duplicate.id).all():
+        key = (charge.charge_description, charge.charged_name or '', charge.counts or 0)
+        if key in keeper_keys:
+            session.delete(charge)
+        else:
+            keeper_keys.add(key)
+            charge.incident_id = keeper.id
     session.flush()
-    dedupe_charges(session, [], incident_ids=[keeper.id])
     session.delete(duplicate)
     session.flush()
 
